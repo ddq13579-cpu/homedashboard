@@ -1,0 +1,8 @@
+node_modules/
+vue-family/node_modules/
+vue-family/dist/
+data/*.sqlite
+data/*.sqlite-shm
+data/*.sqlite-wal
+.DS_Store
+.env
