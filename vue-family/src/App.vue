@@ -64,14 +64,26 @@
     </el-form>
 
     <el-divider>当前活动列表</el-divider>
-    <el-table :data="eventList" row-key="id" style="width: 100%;">
-      <el-table-column label="开始日期">
-        <template #default="{ row }">{{ formatDate(row.start_time) }}</template>
-      </el-table-column>
-      <el-table-column label="结束日期">
-        <template #default="{ row }">{{ formatDate(row.end_time) }}</template>
-      </el-table-column>
-    </el-table>
+    <div class="table-scroll">
+      <el-table :data="eventList" row-key="id" class="event-table">
+        <el-table-column label="活动名称" min-width="220">
+          <template #default="{ row }">
+            <div class="event-name">{{ row.title || '未命名活动' }}</div>
+          </template>
+        </el-table-column>
+        <el-table-column label="开始日期" min-width="120">
+          <template #default="{ row }">{{ formatDate(row.start_time) }}</template>
+        </el-table-column>
+        <el-table-column label="结束日期" min-width="120">
+          <template #default="{ row }">{{ formatDate(row.end_time) }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="100" fixed="right">
+          <template #default="{ row }">
+            <el-button type="danger" size="small" @click="deleteEvent(row.id)">删除</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </div>
   </main>
 </template>
 
@@ -161,6 +173,8 @@ h1 { text-align: center; margin-bottom: 12px; font-size: 22px; }
   .time-input { width: 100%; }
   .date-divider { display: none; }
 }
-.el-table { width: 100%; table-layout: fixed; }
+.table-scroll { overflow-x: auto; max-width: 100%; }
+.event-table { width: 100%; min-width: 620px; table-layout: auto; }
+.event-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .el-table th, .el-table td { word-break: break-word; }
 </style>
