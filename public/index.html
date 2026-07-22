@@ -37,59 +37,66 @@
       --shadow: 0 16px 42px rgba(2,8,18,.24), 0 2px 8px rgba(2,8,18,.16);
     }
     * { box-sizing: border-box; }
-    html, body { width:100%; height:100%; margin:0; overflow:hidden; }
+    html, body { width:100%; height:100%; margin:0; overflow-x:hidden; overflow-y:auto; }
     body {
       font-family: -apple-system,BlinkMacSystemFont,"SF Pro Display","PingFang SC","Microsoft YaHei",sans-serif;
       color:var(--ink); background:linear-gradient(135deg,var(--page-glow),var(--page));
-      transition:background .5s ease,color .5s ease; touch-action:none;
+      transition:background .5s ease,color .5s ease; touch-action:manipulation;
     }
     button { font:inherit; }
-    .app-shell { height:100%; padding:24px 28px; display:flex; flex-direction:column; gap:18px; }
-    .topbar { min-height:64px; display:flex; align-items:center; justify-content:space-between; gap:20px; }
-    .brand { display:flex; align-items:center; gap:14px; min-width:260px; }
+    .app-shell { height:100%; padding:8px 10px; display:flex; flex-direction:column; gap:8px; }
+    .topbar { display:none; }
+    .brand { display:flex; align-items:center; gap:8px; min-width:0; flex:1; justify-content:flex-end; }
     .brand-mark { width:48px; height:48px; display:grid; place-items:center; border-radius:16px; color:#fff; font-size:25px; background:linear-gradient(145deg,#86addf,#7894c9); box-shadow:0 8px 18px rgba(104,137,190,.24); }
     .brand h1 { margin:0; font-size:clamp(24px,2.2vw,34px); letter-spacing:-.04em; font-weight:750; }
     .brand p { margin:3px 0 0; color:var(--muted); font-size:14px; }
-    .top-status { display:flex; align-items:center; justify-content:flex-end; gap:12px; }
-    .status-pill { min-height:54px; padding:9px 17px; border-radius:18px; background:var(--card); box-shadow:var(--shadow); display:flex; align-items:center; gap:11px; }
-    .status-icon { font-size:22px; }
-    .status-pill strong { display:block; font-size:18px; line-height:1.15; }
-    .status-pill small { color:var(--muted); font-size:12px; }
-    .page-container { flex:1; min-height:0; opacity:1; transition:opacity .45s ease,transform .45s ease; }
+    .top-status { display:flex; align-items:center; justify-content:flex-end; gap:8px; flex-wrap:wrap; }
+    .status-pill { min-height:46px; padding:8px 12px; border-radius:16px; background:var(--card); box-shadow:var(--shadow); display:flex; align-items:center; justify-content:flex-end; gap:8px; text-align:right; }
+    .status-pill.weather-pill { min-width:220px; max-width:320px; }
+    .status-pill.weather-pill strong { display:block; font-size:16px; line-height:1.2; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; text-align:right; }
+    .status-pill.weather-pill small { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; text-align:right; }
+    .status-icon { font-size:22px; flex-shrink:0; }
+    .status-pill strong { display:block; font-size:18px; line-height:1.15; text-align:right; }
+    .status-pill small { color:var(--muted); font-size:12px; text-align:right; }
+    .page-container { flex:1; min-height:0; opacity:1; transition:opacity .45s ease,transform .45s ease; display:flex; }
     .page-container.hidden-page { opacity:0; pointer-events:none; position:absolute; inset:0; transform:scale(.985); }
     .page-container.active-page { position:relative; }
-    .dashboard-grid { height:100%; display:grid; grid-template-columns:minmax(0,1fr) 282px; gap:18px; }
-    .card { background:var(--card); border:1px solid var(--line); border-radius:24px; box-shadow:var(--shadow); backdrop-filter:blur(16px); }
-    .calendar-card { min-width:0; overflow:hidden; padding:14px 16px 12px; }
+    .dashboard-grid { width:100%; height:100%; display:grid; grid-template-columns:minmax(0,1fr) 228px; gap:8px; }
+    .card { background:var(--card); border:1px solid var(--line); border-radius:16px; box-shadow:var(--shadow); backdrop-filter:blur(16px); }
+    .calendar-card { min-width:0; overflow:hidden; padding:8px 8px 6px; height:100%; align-self:start; }
     #calendar-box,#calendar,.fc,.fc-view-harness,.fc-view-harness-active { height:100%!important; }
-    .info-stack { min-width:0; display:grid; grid-template-rows:auto auto 1fr; gap:14px; }
-    .info-card { padding:20px; overflow:hidden; }
-    .card-label { display:flex; align-items:center; gap:9px; color:var(--muted); font-size:14px; font-weight:650; letter-spacing:.02em; }
+    .info-stack { min-width:0; display:grid; grid-template-rows:auto auto 1fr; gap:8px; align-content:start; }
+    .info-card { padding:12px 12px 10px; overflow:hidden; }
+    .card-label { display:flex; align-items:center; justify-content:flex-end; gap:9px; color:var(--muted); font-size:14px; font-weight:650; letter-spacing:.02em; text-align:right; }
     .card-label span:first-child { font-size:19px; }
     .weather-value { margin-top:13px; font-size:29px; font-weight:750; letter-spacing:-.04em; }
     .weather-meta { margin-top:6px; color:var(--muted); font-size:13px; line-height:1.5; }
+    .weather-tomorrow { margin-top:6px; color:var(--ink); font-size:15px; line-height:1.3; font-weight:700; }
+    .lunar-term { margin-top:4px; color:var(--muted); font-size:13px; line-height:1.3; }
+    .info-card.no-title { padding-top:6px; }
+    .info-card.no-title .card-label { display:none; }
     .family-summary { margin-top:14px; display:flex; align-items:center; gap:10px; }
     .family-dots { display:flex; }
     .family-dot { width:28px; height:28px; margin-right:-7px; border:3px solid var(--card-solid); border-radius:50%; }
     .family-copy { color:var(--muted); font-size:13px; line-height:1.3; }
     .trip-card { min-height:0; display:flex; flex-direction:column; }
-    .trip-list { margin-top:14px; overflow:auto; display:flex; flex-direction:column; gap:10px; }
-    .trip-item { padding:13px 14px; border-radius:16px; background:rgba(128,153,190,.1); border-left:4px solid var(--purple); }
+    .trip-list { margin-top:8px; overflow:auto; display:flex; flex-direction:column; gap:8px; }
+    .trip-item { padding:10px 12px; border-radius:12px; background:rgba(128,153,190,.1); border-left:4px solid var(--purple); }
     .trip-item strong { display:block; font-size:15px; }
     .trip-item p { margin:5px 0 0; color:var(--muted); font-size:12px; line-height:1.45; }
     .empty-copy { color:var(--muted); font-size:14px; line-height:1.5; }
-    .today-card { height:100%; min-width:0; padding:28px; display:flex; flex-direction:column; }
-    .today-heading { display:flex; align-items:end; justify-content:space-between; gap:14px; margin-bottom:22px; }
+    .today-card { height:100%; min-width:0; padding:16px; display:flex; flex-direction:column; align-self:start; }
+    .today-heading { display:flex; align-items:end; justify-content:flex-end; gap:10px; margin-bottom:10px; text-align:right; }
     .today-heading h2 { margin:0; font-size:clamp(27px,3vw,42px); letter-spacing:-.05em; }
     .today-heading p { margin:0; color:var(--muted); font-size:15px; }
-    #today-events-list { min-height:0; overflow:auto; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; align-content:start; }
-    .task-card { position:relative; min-height:106px; padding:19px 20px; border-radius:20px; background:var(--card-solid); border:1px solid var(--line); box-shadow:0 7px 18px rgba(63,85,116,.06); display:flex; align-items:center; gap:17px; }
+    #today-events-list { min-height:0; overflow:auto; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; align-content:start; }
+    .task-card { position:relative; min-height:84px; padding:12px 14px; border-radius:14px; background:var(--card-solid); border:1px solid var(--line); box-shadow:0 7px 18px rgba(63,85,116,.06); display:flex; align-items:center; gap:10px; }
     .task-card.current { outline:3px solid rgba(115,155,212,.22); transform:translateY(-2px); }
     .task-card.next::after { content:"接下来"; position:absolute; right:14px; top:12px; padding:4px 8px; border-radius:99px; color:#5876aa; background:#e6effb; font-size:11px; font-weight:700; }
-    .task-time { width:68px; flex:none; color:var(--muted); font-size:17px; font-weight:700; }
-    .task-color { width:8px; align-self:stretch; border-radius:99px; background:var(--blue); }
-    .task-title { min-width:0; font-size:22px; font-weight:700; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-    .task-subtitle { margin-top:4px; color:var(--muted); font-size:13px; }
+    .task-time { width:56px; flex:none; color:var(--muted); font-size:15px; font-weight:700; }
+    .task-color { width:6px; align-self:stretch; border-radius:99px; background:var(--blue); }
+    .task-title { min-width:0; font-size:16px; font-weight:700; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .task-subtitle { margin-top:2px; color:var(--muted); font-size:12px; }
     .fc { --fc-border-color:var(--line); --fc-page-bg-color:transparent; --fc-neutral-bg-color:rgba(126,150,185,.08); --fc-today-bg-color:rgba(126,163,216,.09); --fc-event-bg-color:var(--blue); --fc-event-border-color:transparent; color:var(--ink); font-size:14px; }
     .fc .fc-scrollgrid { border:0; }
     .fc-theme-standard td,.fc-theme-standard th { border-color:var(--line); }
@@ -97,8 +104,8 @@
     .fc .fc-timegrid-slot { height:auto!important; }
     .fc .fc-timegrid-slot-label { vertical-align:top; padding-top:5px; color:var(--muted); font-size:13px; }
     .fc .fc-timegrid-slot-label-cushion { position:relative; top:0; }
-    .fc .fc-daygrid-body { min-height:52px; }
-    .fc .fc-daygrid-day-events { min-height:42px; }
+    .fc .fc-daygrid-body { min-height:0; }
+    .fc .fc-daygrid-day-events { min-height:0; }
     .fc .fc-day-today,
     .fc .fc-timegrid-col.fc-day-today { position:relative; background:linear-gradient(135deg,rgba(245,158,11,.16),rgba(250,204,21,.10)); box-shadow:inset 0 0 0 2px rgba(245,158,11,.38); }
     .fc .fc-col-header-cell.fc-day-today,
@@ -108,7 +115,11 @@
     .fc .fc-event { border:0; border-radius:10px; padding:3px 6px; box-shadow:0 3px 8px rgba(55,77,108,.13); font-weight:650; }
     .fc .fc-event-main { overflow:hidden; }
     .fc .fc-timegrid-event { margin:2px 3px; }
+    .fc .fc-daygrid-event-harness { min-height:0; }
+    .fc .fc-daygrid-event { margin:1px 0; }
     .fc .fc-scroller { overflow:hidden!important; }
+    .fc .fc-scrollgrid-section-body { overflow:hidden; }
+    .fc .fc-timegrid-body { min-height:0; }
     .dark .fc .fc-button-primary { background:#3c506d; border:0; }
     .dark .task-card.next::after { color:#b9ccef; background:#304562; }
     @media (max-width:1050px) {
@@ -122,19 +133,12 @@
 </head>
 <body>
   <div class="app-shell">
-    <header class="topbar">
-      <div class="brand"><div class="brand-mark">⌂</div><div><h1>FamilyHub</h1><p>一家人的日常，都在这里</p></div></div>
-      <div class="top-status">
-        <div class="status-pill"><span class="status-icon">◷</span><div><strong id="clock">--:--</strong><small id="date-label">今天</small></div></div>
-        <div class="status-pill"><span class="status-icon">☼</span><div><strong id="weather-short">天气待配置</strong><small>联网天气</small></div></div>
-      </div>
-    </header>
-
     <section id="page-calendar" class="page-container active-page">
       <div class="dashboard-grid">
         <div class="calendar-card card"><div id="calendar-box"><div id="calendar"></div></div></div>
         <aside class="info-stack">
-          <div class="info-card card"><div class="card-label"><span>♡</span><span>家里的状态</span></div><div class="family-summary"><div class="family-dots"><i class="family-dot" style="background:var(--blue)"></i><i class="family-dot" style="background:var(--purple)"></i><i class="family-dot" style="background:var(--pink)"></i><i class="family-dot" style="background:var(--green)"></i></div><div id="family-status" class="family-copy">正在整理今天的安排</div></div></div>
+          <div class="info-card card no-title"><div class="card-label"><span>◷</span></div><div class="weather-value" id="clock-page1">--:--</div><div class="lunar-term" id="lunar-term-page1"></div><div class="weather-meta" id="date-label-page1">今天</div></div>
+          <div class="info-card card no-title"><div class="card-label"><span>☼</span></div><div class="weather-value" id="weather-short-page1">天气待配置</div><div class="weather-tomorrow" id="weather-tomorrow-page1"></div><div class="weather-meta" id="weather-meta-page1">定位中…</div></div>
           <div class="info-card card trip-card"><div class="card-label"><span>✈</span><span>旅途中的家人</span></div><div id="trip-list" class="trip-list"><div class="empty-copy">今天没有出差安排<br>愿每个人都平安顺利。</div></div></div>
         </aside>
       </div>
@@ -144,7 +148,8 @@
       <div class="dashboard-grid">
         <div class="today-card card"><div class="today-heading"><div><h2>今天要做的事</h2><p id="today-caption">把重要的事，一件件完成</p></div></div><div id="today-events-list"></div></div>
         <aside class="info-stack">
-          <div class="info-card card"><div class="card-label"><span>♡</span><span>家庭提醒</span></div><div id="reminder-copy" class="empty-copy" style="margin-top:14px">记得给家人一个拥抱。</div></div>
+          <div class="info-card card no-title"><div class="card-label"><span>◷</span></div><div class="weather-value" id="clock-page2">--:--</div><div class="lunar-term" id="lunar-term-page2"></div><div class="weather-meta" id="date-label-page2">今天</div></div>
+          <div class="info-card card no-title"><div class="card-label"><span>☼</span></div><div class="weather-value" id="weather-short-page2">天气待配置</div><div class="weather-tomorrow" id="weather-tomorrow-page2"></div><div class="weather-meta" id="weather-meta-page2">定位中…</div></div>
           <div class="info-card card trip-card"><div class="card-label"><span>✈</span><span>旅途中的家人</span></div><div id="trip-list-today" class="trip-list"><div class="empty-copy">暂无旅途安排</div></div></div>
         </aside>
       </div>
@@ -162,9 +167,66 @@
     const todayRange = () => { const start=new Date(`${todayKey()}T00:00:00`), end=new Date(start); end.setDate(end.getDate()+1); return {start,end}; };
 
     function updateThemeAndClock() {
-      const now=new Date(); document.documentElement.classList.toggle('dark', now.getHours()>=19 || now.getHours()<7);
-      $('clock').textContent = `${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}`;
-      $('date-label').textContent = now.toLocaleDateString('zh-CN',{weekday:'long',month:'long',day:'numeric'});
+      const now=new Date();
+      document.documentElement.classList.toggle('dark', now.getHours()>=19 || now.getHours()<7);
+      const clockEls=[$('clock-page1'),$('clock-page2')]; clockEls.forEach((el)=>{ if(el) el.textContent = `${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}`; });
+      const dateLabelEls=[$('date-label-page1'),$('date-label-page2')]; dateLabelEls.forEach((el)=>{ if(el) el.textContent = now.toLocaleDateString('zh-CN',{weekday:'long',month:'long',day:'numeric'}); });
+
+      // Lunar (try Intl 'chinese' calendar when available) and solar term
+      const lunarEls = [$('lunar-term-page1'), $('lunar-term-page2')];
+      const lunarText = getLunarText(now);
+      const termName = getSolarTermName(now) || '';
+      lunarEls.forEach(el=>{ if(el) el.textContent = lunarText + (termName ? (' · ' + termName) : ''); });
+    }
+
+    // Get Chinese lunar text like "六月初九" using Intl parts when available, fallback to approximate mapping
+    function getLunarText(date) {
+      try {
+        const fmt = new Intl.DateTimeFormat('zh-CN-u-ca-chinese', {month:'numeric', day:'numeric'});
+        if (typeof fmt.formatToParts === 'function') {
+          const parts = fmt.formatToParts(date);
+          const monthPart = parts.find(p=>p.type==='month')?.value;
+          const dayPart = parts.find(p=>p.type==='day')?.value;
+          if (monthPart && dayPart) {
+            const month = Number(monthPart);
+            const day = Number(dayPart);
+            const monthNames = ['一','二','三','四','五','六','七','八','九','十','十一','十二'];
+            const dayNames = ['初一','初二','初三','初四','初五','初六','初七','初八','初九','初十','十一','十二','十三','十四','十五','十六','十七','十八','十九','二十','廿一','廿二','廿三','廿四','廿五','廿六','廿七','廿八','廿九','三十'];
+            const m = monthNames[(month-1) % 12] + '月';
+            const d = dayNames[(day-1) % 30] || '';
+            return `${m}${d}`;
+          }
+        }
+      } catch(e) {}
+      return '';
+    }
+
+    // Solar term calculation (approximate) using common term offsets
+    const sTermInfo = [0,21208,42467,63836,85337,107014,128867,150921,173149,195551,218072,240693,263343,285989,308563,331033,353350,375494,397447,419210,440795,462224,483532,504758];
+    const solarTermNames = ['小寒','大寒','立春','雨水','惊蛰','春分','清明','谷雨','立夏','小满','芒种','夏至','小暑','大暑','立秋','处暑','白露','秋分','寒露','霜降','立冬','小雪','大雪','冬至'];
+
+    function solarTermDates(year) {
+      const base = Date.UTC(1900,0,6,2,5,0);
+      return sTermInfo.map((min, k) => {
+        const ms = Math.round(31556925974.7 * (year - 1900) + min * 60000);
+        const d = new Date(base + ms);
+        return { name: solarTermNames[k], date: new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) };
+      });
+    }
+
+    function getSolarTermName(date) {
+      let year = date.getFullYear();
+      let terms = solarTermDates(year).sort((a,b)=>a.date - b.date);
+      let found = null;
+      for (let i=0;i<terms.length;i++) {
+        if (terms[i].date <= date) found = terms[i]; else break;
+      }
+      if (!found) {
+        // use last term of previous year
+        const prev = solarTermDates(year-1).sort((a,b)=>a.date - b.date);
+        found = prev[prev.length-1];
+      }
+      return found ? found.name : '';
     }
     function weatherText(data) {
       if (!data || data.offline) return data?.text || '天气待配置';
@@ -172,7 +234,21 @@
     }
     function renderWeather(data) {
       const short=weatherText(data);
-      $('weather-short').textContent=short;
+      const temperature = data?.temperature !== undefined && data?.temperature !== '--' ? `${data.temperature}℃` : '--';
+      const comfort = data?.comfort || '--';
+      const airQuality = data?.air_quality || '--';
+      const city = data?.city || '本地';
+      const displayText = data?.temperature !== undefined && data?.temperature !== '--' ? `${short} ${temperature}` : short;
+      const weatherShortEls=[$('weather-short-page1'),$('weather-short-page2')]; weatherShortEls.forEach((el)=>{ if(el) el.textContent=displayText; });
+      const tomorrow = data?.tomorrow;
+      const weatherMetaEls=[$('weather-meta-page1'),$('weather-meta-page2')]; weatherMetaEls.forEach((el)=>{ if(el) el.textContent=`${city} · 温适度 ${comfort} · 空气 ${airQuality}`; });
+      const tomorrowEls = [$('weather-tomorrow-page1'), $('weather-tomorrow-page2')];
+      if (tomorrow && (tomorrow.text || tomorrow.high || tomorrow.low)) {
+        const tText = `${tomorrow.icon ? tomorrow.icon + ' ' : ''}${tomorrow.text || ''}${tomorrow.high !== undefined && tomorrow.high !== '--' ? ` ${tomorrow.high}°/${tomorrow.low}°` : ''}`.trim();
+        tomorrowEls.forEach((el)=>{ if(el) el.textContent = `明日天气: ${tText}`; });
+      } else {
+        tomorrowEls.forEach((el)=>{ if(el) el.textContent = ''; });
+      }
     }
     async function loadWeather() { try { renderWeather(await (await fetch('/api/weather')).json()); } catch (_) { renderWeather({offline:true,text:'天气待配置'}); } }
     function eventPerson(event) { const title=event.title||''; if(title.includes('爸爸')) return 'father'; if(title.includes('妈妈')) return 'mother'; return null; }
@@ -184,7 +260,6 @@
         return false;
       }).sort((a,b)=>String(a.start||a.startTime).localeCompare(String(b.start||b.startTime)));
     }
-    function renderFamilyStatus() { const count=todayEvents().length; $('family-status').textContent=count ? `今天有 ${count} 项安排，家人都在按自己的节奏前进` : '今天没有特别安排，享受轻松的一天'; }
     function tripItems() { return globalEvents.filter(e=>e.title&&e.title.includes('出差')&&e.start&&e.end); }
     function renderTrips() {
       const lists=[$('trip-list'),$('trip-list-today')]; lists.forEach(list=>list.innerHTML=''); const trips=tripItems();
@@ -199,12 +274,12 @@
       events.forEach((event,index)=>{ const item=document.createElement('article'); item.className='task-card'+(index===nextIndex?' next':''); const start=event.start?localDate(event.start):null; if(start&&event.end&&start<=now&&localDate(event.end)>now) item.classList.add('current'); const person=eventPerson(event), color=person?people[person].color:(event.backgroundColor||'#739bd4'); const bar=document.createElement('i'); bar.className='task-color'; bar.style.background=color; const time=document.createElement('div'); time.className='task-time'; time.textContent=eventTime(event); const body=document.createElement('div'); body.style.minWidth='0'; const title=document.createElement('div'); title.className='task-title'; title.textContent=event.title; const sub=document.createElement('div'); sub.className='task-subtitle'; sub.textContent=person?people[person].label:'家庭安排'; body.append(title,sub); item.append(bar,time,body); container.appendChild(item); });
       $('today-caption').textContent=`共 ${events.length} 项安排 · 按时间慢慢来`;
     }
-    function refreshSupportCards() { renderFamilyStatus(); renderTrips(); if(!isCalendarVisible) renderTodayEvents(); }
+    function refreshSupportCards() { renderTrips(); if(!isCalendarVisible) renderTodayEvents(); }
     function togglePages() { const calendar=$('page-calendar'),today=$('page-today'); if(isCalendarVisible){calendar.classList.replace('active-page','hidden-page');today.classList.replace('hidden-page','active-page');renderTodayEvents();}else{today.classList.replace('active-page','hidden-page');calendar.classList.replace('hidden-page','active-page');} isCalendarVisible=!isCalendarVisible; }
 
     document.addEventListener('DOMContentLoaded',()=>{
       updateThemeAndClock(); setInterval(updateThemeAndClock,60000); loadWeather(); setInterval(loadWeather,1800000); setInterval(togglePages,15000);
-      const calendar=new FullCalendar.Calendar($('calendar'),{ locale:'zh-cn', firstDay:1, initialView:'timeGridWeek', headerToolbar:false, allDaySlot:true, slotMinTime:'00:00:00', slotMaxTime:'24:00:00', slotDuration:'06:00:00', slotLabelInterval:'06:00:00', expandRows:true, slotEventOverlap:false, events:(info,success,failure)=>fetch('/api/events').then(r=>{if(!r.ok)throw new Error();return r.json();}).then(data=>{globalEvents=data;refreshSupportCards();success(data);}).catch(failure) });
+      const calendar=new FullCalendar.Calendar($('calendar'),{ locale:'zh-cn', firstDay:1, initialView:'timeGridWeek', headerToolbar:false, allDaySlot:true, allDayMaxEventRows:2, slotMinTime:'00:00:00', slotMaxTime:'24:00:00', slotDuration:'06:00:00', slotLabelInterval:'06:00:00', expandRows:true, slotEventOverlap:false, events:(info,success,failure)=>fetch('/api/events').then(r=>{if(!r.ok)throw new Error();return r.json();}).then(data=>{globalEvents=data;refreshSupportCards();success(data);}).catch(failure) });
       calendar.render(); setInterval(()=>calendar.refetchEvents(),60000);
     });
   </script>

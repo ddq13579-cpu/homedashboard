@@ -17,8 +17,63 @@ test('normalizeWeatherPayload converts OpenWeatherMap data into dashboard fields
     high: 35,
     low: 29,
     humidity: 48,
-    source: 'openweathermap'
+    comfort: '31°C',
+    air_quality: '--',
+    source: 'openweathermap',
+    city: '上海·闵行'
   });
+});
+
+test('normalizeWeatherPayload converts mostly cloudy descriptions into Chinese weather text', () => {
+  const payload = normalizeWeatherPayload({
+    current: {
+      temp_c: 24,
+      condition: { text: 'Mostly cloudy' },
+      humidity: 55
+    },
+    forecast: {
+      forecastday: [{ day: { maxtemp_c: 27, mintemp_c: 20 } }]
+    },
+    location: { name: '杭州' }
+  });
+
+  assert.equal(payload.text, '☁️ 多云');
+  assert.equal(payload.temperature, 24);
+  assert.equal(payload.city, '上海·闵行');
+});
+
+test('normalizeWeatherPayload handles rain shower variants with keyword matching', () => {
+  const payload = normalizeWeatherPayload({
+    current: {
+      temp_c: 20,
+      condition: { text: 'Light Rain Shower' },
+      humidity: 60
+    },
+    forecast: {
+      forecastday: [{ day: { maxtemp_c: 24, mintemp_c: 17 } }]
+    },
+    location: { name: '深圳' }
+  });
+
+  assert.equal(payload.text, '🌧️ 阵雨');
+  assert.equal(payload.city, '上海·闵行');
+});
+
+test('normalizeWeatherPayload keeps the fixed display city as Shanghai Minhang', () => {
+  const payload = normalizeWeatherPayload({
+    current: {
+      temp_c: 26,
+      condition: { text: 'Sunny' },
+      humidity: 45
+    },
+    forecast: {
+      forecastday: [{ day: { maxtemp_c: 31, mintemp_c: 22 } }]
+    },
+    location: { name: 'Pootung', city: 'Shanghai Municipality', region: 'Shanghai' }
+  }, { city: '上海' });
+
+  assert.equal(payload.city, '上海·闵行');
+  assert.equal(payload.text, '☀️ 晴');
 });
 
 test('normalizeWeatherPayload falls back to local weather when payload is empty', () => {
@@ -26,4 +81,6 @@ test('normalizeWeatherPayload falls back to local weather when payload is empty'
 
   assert.equal(payload.offline, true);
   assert.equal(payload.text, '天气待配置');
+  assert.equal(payload.comfort, '--');
+  assert.equal(payload.air_quality, '--');
 });

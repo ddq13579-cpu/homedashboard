@@ -9,44 +9,32 @@ function toNumber(value) {
 
 function normalizeWeatherText(text) {
     const value = String(text || '').trim().toLowerCase();
-    const map = {
-        'sunny': '晴',
-        'clear': '晴',
-        'cloudy': '多云',
-        'overcast': '阴',
-        'fog': '雾',
-        'mist': '雾',
-        'haze': '霾',
-        'smoke': '霾',
-        'dust': '沙尘',
-        'windy': '有风',
-        'rain': '雨',
-        'light rain': '小雨',
-        'moderate rain': '中雨',
-        'heavy rain': '大雨',
-        'showers': '阵雨',
-        'patchy rain nearby': '附近有零星小雨',
-        'patchy light rain': '零星小雨',
-        'patchy rain possible': '可能有零星小雨',
-        'light rain shower': '小阵雨',
-        'moderate rain shower': '中阵雨',
-        'heavy rain shower': '大阵雨',
-        'rain shower': '阵雨',
-        'snow': '雪',
-        'light snow': '小雪',
-        'moderate snow': '中雪',
-        'heavy snow': '大雪',
-        'thunderstorm': '雷暴',
-        'thunder': '雷阵雨',
-        'partly cloudy': '多云',
-        'scattered clouds': '多云',
-        'broken clouds': '多云',
-        'few clouds': '多云',
-        'light drizzle': '小雨',
-        'moderate drizzle': '小雨',
-        'heavy drizzle': '大雨'
-    };
-    return map[value] || text || '天气';
+    if (!value) return text || '天气';
+
+    if (value.includes('thunder') || value.includes('storm')) return '雷暴';
+    if (value.includes('snow')) return '雪';
+    if (value.includes('drizzle')) return '小雨';
+    if (value.includes('shower')) return '阵雨';
+    if (value.includes('rain')) return '雨';
+    if (value.includes('overcast')) return '阴';
+    if (value.includes('cloud')) return '多云';
+    if (value.includes('clear') || value.includes('sunny')) return '晴';
+    if (value.includes('mist') || value.includes('fog')) return '雾';
+    if (value.includes('haze')) return '霾';
+    if (value.includes('dust')) return '沙尘';
+    if (value.includes('wind')) return '有风';
+
+    return text || '天气';
+}
+
+function extractWeatherDescription(payload) {
+    if (!payload || typeof payload !== 'object') return null;
+    if (payload.current?.condition?.text) return payload.current.condition.text;
+    if (payload.current_condition?.[0]?.weatherDesc?.[0]?.value) return payload.current_condition[0].weatherDesc[0].value;
+    if (payload.weather?.[0]?.description) return payload.weather[0].description;
+    if (typeof payload.text === 'string' && payload.text.trim()) return payload.text;
+    if (typeof payload.description === 'string' && payload.description.trim()) return payload.description;
+    return null;
 }
 
 function iconFromText(text) {
@@ -61,7 +49,20 @@ function iconFromText(text) {
     return '🌤️';
 }
 
+function formatTemperature(value) {
+    const parsed = toNumber(value);
+    return Number.isFinite(parsed) ? `${Math.round(parsed)}°C` : '--';
+}
+
+function resolveCity(payload, fallbackCity) {
+    return '上海·闵行';
+}
+
 function normalizeWeatherPayload(payload, fallback = {}) {
+    const fallbackCity = fallback.city || fallback.location || process.env.WEATHER_CITY || '上海';
+    const fallbackComfort = fallback.comfort || '--';
+    const fallbackAirQuality = fallback.air_quality || '--';
+
     if (!payload || (typeof payload === 'object' && !Object.keys(payload).length)) {
         return {
             offline: true,
@@ -70,7 +71,11 @@ function normalizeWeatherPayload(payload, fallback = {}) {
             high: fallback.high || '--',
             low: fallback.low || '--',
             humidity: fallback.humidity || '--',
-            source: 'local'
+            comfort: fallbackComfort,
+            air_quality: fallbackAirQuality,
+            city: fallbackCity,
+            source: 'local',
+            tomorrow: null
         };
     }
 
@@ -82,21 +87,32 @@ function normalizeWeatherPayload(payload, fallback = {}) {
             high: payload.high ?? fallback.high ?? '--',
             low: payload.low ?? fallback.low ?? '--',
             humidity: payload.humidity ?? fallback.humidity ?? '--',
-            source: 'local'
+            comfort: payload.comfort ?? fallbackComfort,
+            air_quality: payload.air_quality ?? fallbackAirQuality,
+            city: payload.city || fallbackCity,
+            source: 'local',
+            tomorrow: extractTomorrowForecast(payload)
         };
     }
 
     if (payload.current && payload.location) {
         const condition = payload.current.condition || {};
         const description = normalizeWeatherText(condition.text || '天气');
+        const temperature = Math.round(toNumber(payload.current.temp_c) ?? 0);
+        const comfort = formatTemperature(toNumber(payload.current.feelslike_c) ?? temperature);
+        const airQualityValue = payload.current.air_quality ? (payload.current.air_quality.us_epa_index ?? payload.current.air_quality.pm2_5 ?? payload.current.air_quality.aqi) : null;
         return {
             offline: false,
             text: `${iconFromText(description)} ${description}`,
-            temperature: Math.round(toNumber(payload.current.temp_c) ?? 0),
+            temperature,
             high: Math.round(toNumber(payload.forecast?.forecastday?.[0]?.day?.maxtemp_c) ?? toNumber(payload.current.temp_c) ?? 0),
             low: Math.round(toNumber(payload.forecast?.forecastday?.[0]?.day?.mintemp_c) ?? toNumber(payload.current.temp_c) ?? 0),
             humidity: Math.round(toNumber(payload.current.humidity) ?? 0),
-            source: 'weatherapi'
+            comfort,
+            air_quality: airQualityValue !== null && airQualityValue !== undefined ? String(airQualityValue) : fallbackAirQuality,
+            city: resolveCity(payload, fallbackCity),
+            source: 'weatherapi',
+            tomorrow: extractTomorrowForecast(payload)
         };
     }
 
@@ -104,28 +120,40 @@ function normalizeWeatherPayload(payload, fallback = {}) {
         const current = payload.current_condition[0] || {};
         const forecast = payload.weather[0] || {};
         const description = normalizeWeatherText(current.weatherDesc?.[0]?.value || '天气');
+        const temperature = Math.round(toNumber(current.temp_C) ?? 0);
+        const comfort = formatTemperature(toNumber(current.FeelsLikeC) ?? temperature);
         return {
             offline: false,
             text: `${iconFromText(description)} ${description}`,
-            temperature: Math.round(toNumber(current.temp_C) ?? 0),
+            temperature,
             high: Math.round(toNumber(forecast.maxtempC) ?? toNumber(current.temp_C) ?? 0),
             low: Math.round(toNumber(forecast.mintempC) ?? toNumber(current.temp_C) ?? 0),
             humidity: Math.round(toNumber(current.humidity) ?? 0),
-            source: 'wttr'
+            comfort,
+            air_quality: payload.current_condition?.[0]?.air_quality || fallbackAirQuality,
+            city: resolveCity(payload, fallbackCity),
+            source: 'wttr',
+            tomorrow: extractTomorrowForecast(payload)
         };
     }
 
     if (payload.main && Array.isArray(payload.weather)) {
         const condition = payload.weather[0] || {};
         const description = normalizeWeatherText(condition.description || '天气');
+        const temperature = Math.round(toNumber(payload.main.temp) ?? 0);
+        const comfort = formatTemperature(toNumber(payload.main.feels_like) ?? temperature);
         return {
             offline: false,
             text: `${iconFromText(description)} ${description}`,
-            temperature: Math.round(toNumber(payload.main.temp) ?? 0),
+            temperature,
             high: Math.round(toNumber(payload.main.temp_max) ?? toNumber(payload.main.temp) ?? 0),
             low: Math.round(toNumber(payload.main.temp_min) ?? toNumber(payload.main.temp) ?? 0),
             humidity: Math.round(toNumber(payload.main.humidity) ?? 0),
-            source: 'openweathermap'
+            comfort,
+            air_quality: payload.air_quality || fallbackAirQuality,
+            city: resolveCity(payload, fallbackCity),
+            source: 'openweathermap',
+            tomorrow: extractTomorrowForecast(payload)
         };
     }
 
@@ -137,7 +165,11 @@ function normalizeWeatherPayload(payload, fallback = {}) {
             high: payload.high ?? '--',
             low: payload.low ?? '--',
             humidity: payload.humidity ?? '--',
-            source: payload.source || 'custom'
+            comfort: payload.comfort ?? fallbackComfort,
+            air_quality: payload.air_quality ?? fallbackAirQuality,
+            city: payload.city || payload.location || fallbackCity,
+            source: payload.source || 'custom',
+            tomorrow: extractTomorrowForecast(payload)
         };
     }
 
@@ -148,14 +180,56 @@ function normalizeWeatherPayload(payload, fallback = {}) {
         high: fallback.high || '--',
         low: fallback.low || '--',
         humidity: fallback.humidity || '--',
-        source: 'local'
+        comfort: fallbackComfort,
+        air_quality: fallbackAirQuality,
+        city: fallbackCity,
+        source: 'local',
+        tomorrow: null
     };
 }
 
+function extractTomorrowForecast(payload) {
+    if (!payload || typeof payload !== 'object') return null;
+
+    // weatherapi format: payload.forecast.forecastday[1]
+    try {
+        const wa = payload.forecast?.forecastday?.[1];
+        if (wa && wa.day) {
+            const desc = wa.day.condition?.text || wa.day?.condition || '';
+            return {
+                text: normalizeWeatherText(desc) || '',
+                high: Math.round(toNumber(wa.day.maxtemp_c) ?? NaN) || wa.day.maxtemp_c || '--',
+                low: Math.round(toNumber(wa.day.mintemp_c) ?? NaN) || wa.day.mintemp_c || '--',
+                icon: iconFromText(desc)
+            };
+        }
+    } catch (e) {}
+
+    // wttr.in format: payload.weather[1]
+    try {
+        if (Array.isArray(payload.weather) && payload.weather[1]) {
+            const w = payload.weather[1];
+            const desc = (w.hourly && w.hourly[0] && (w.hourly[0].weatherDesc?.[0]?.value || w.hourly[0].lang_cn)) || w.weatherDesc || '';
+            return {
+                text: normalizeWeatherText(desc) || '',
+                high: Math.round(toNumber(w.maxtempC) ?? NaN) || w.maxtempC || '--',
+                low: Math.round(toNumber(w.mintempC) ?? NaN) || w.mintempC || '--',
+                icon: iconFromText(desc)
+            };
+        }
+    } catch (e) {}
+
+    // No forecast available
+    return null;
+}
+
 async function fetchWeatherPayload() {
-    const city = process.env.WEATHER_CITY || '上海';
     const provider = (process.env.WEATHER_PROVIDER || 'wttr').toLowerCase();
     const customUrl = process.env.WEATHER_API_URL;
+    const locationQuery = '上海市闵行区';
+    const alternativeLocationQuery = 'Minhang, Shanghai, China';
+    const lat = '31.112';
+    const lon = '121.382';
 
     if (customUrl) {
         const response = await fetch(customUrl);
@@ -166,7 +240,7 @@ async function fetchWeatherPayload() {
     if (provider === 'openweathermap') {
         const apiKey = process.env.WEATHER_API_KEY;
         if (!apiKey) throw new Error('缺少 WEATHER_API_KEY');
-        const url = `https://api.openweathermap.org/data/2.5/weather?q=${encodeURIComponent(city)}&appid=${apiKey}&units=metric&lang=zh_cn`;
+        const url = `https://api.openweathermap.org/data/2.5/weather?q=${encodeURIComponent(locationQuery)}&appid=${apiKey}&units=metric&lang=zh_cn`;
         const response = await fetch(url);
         if (!response.ok) throw new Error(`天气接口请求失败: ${response.status}`);
         return response.json();
@@ -175,13 +249,13 @@ async function fetchWeatherPayload() {
     if (provider === 'weatherapi') {
         const apiKey = process.env.WEATHER_API_KEY;
         if (!apiKey) throw new Error('缺少 WEATHER_API_KEY');
-        const url = `http://api.weatherapi.com/v1/current.json?key=${apiKey}&q=${encodeURIComponent(city)}&lang=zh`;
+        const url = `http://api.weatherapi.com/v1/current.json?key=${apiKey}&q=${encodeURIComponent(alternativeLocationQuery)}&lang=zh`;
         const response = await fetch(url);
         if (!response.ok) throw new Error(`天气接口请求失败: ${response.status}`);
         return response.json();
     }
 
-    const url = `https://wttr.in/${encodeURIComponent(city)}?format=j1&lang=zh`;
+    const url = `https://wttr.in/${encodeURIComponent(locationQuery)}?format=j1&lang=zh`;
     const response = await fetch(url);
     if (!response.ok) throw new Error(`天气接口请求失败: ${response.status}`);
     return response.json();
@@ -193,6 +267,12 @@ async function getWeatherData(localWeather = {}) {
 
     try {
         const payload = await fetchWeatherPayload();
+        const rawDescription = extractWeatherDescription(payload);
+        if (rawDescription) {
+            console.log(`[weather] raw description: ${rawDescription}`);
+        } else {
+            console.log('[weather] raw description: <none>');
+        }
         const weather = normalizeWeatherPayload(payload, localWeather);
         weatherCache = weather;
         weatherCacheExpires = now + WEATHER_CACHE_TTL_MS;

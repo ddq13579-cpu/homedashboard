@@ -26,7 +26,10 @@ const LOCAL_WEATHER = {
     temperature: process.env.WEATHER_TEMPERATURE || '--',
     high: process.env.WEATHER_HIGH || '--',
     low: process.env.WEATHER_LOW || '--',
-    humidity: process.env.WEATHER_HUMIDITY || '--'
+    humidity: process.env.WEATHER_HUMIDITY || '--',
+    comfort: process.env.WEATHER_COMFORT || '--',
+    air_quality: process.env.WEATHER_AIR_QUALITY || '--',
+    city: process.env.WEATHER_CITY || process.env.LOCATION || process.env.CITY || '上海'
 };
 
 app.use(express.json({ limit: '32kb' }));
@@ -120,7 +123,7 @@ async function migrate() {
 
 async function cleanupExpiredTrips() {
     const result = await run('DELETE FROM events WHERE cleanup_at IS NOT NULL AND cleanup_at <= ?', [Date.now()]);
-    if (result.changes) console.log(`已自动删除 ${result.changes} 条已结束超过三小时的出差事件`);
+    if (result.changes) console.log(`已自动删除 ${result.changes} 条已过期事件`);
 }
 
 function calendarEvent(row) {
