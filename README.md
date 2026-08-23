@@ -7,7 +7,7 @@ npm install
 npm start
 ```
 
-访问原看板：`http://localhost:8080/`；管理端：`http://localhost:8080/admin/`。
+访问时间信息录入管理端：`http://localhost:8080/admin/`。浏览器看板展示页面已移除，展示输出仅保留 PNG 图片。
 
 ## 墨水屏 PNG 输出
 

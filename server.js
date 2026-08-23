@@ -319,7 +319,6 @@ module.exports = {
     normalizeWeatherPayload
 };
 
-app.use(express.static(path.join(__dirname, 'public')));
 app.use('/admin', express.static(path.join(__dirname, 'admin')));
 app.get('/admin', (req, res) => res.sendFile(path.join(__dirname, 'admin', 'index.html')));
 

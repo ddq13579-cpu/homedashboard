@@ -181,16 +181,15 @@ def render(api_base, output):
 
     image = Image.new("L", (WIDTH, HEIGHT), 255)
     draw = ImageDraw.Draw(image)
-    text(draw, (22, 10), now.strftime("%m/%d"), 47, True)
     weekday = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"][now.weekday()]
-    text(draw, (177, 23), weekday, 27, True)
+    text(draw, (22, 16), weekday, 27, True)
     text(draw, (24, 62), now.strftime("%Y年%-m月%-d日"), 17)
     text(draw, (210, 63), lunar, 16, fill=55)
     draw_weather(draw, weather)
     draw.line((20, 105, 780, 105), fill=0, width=2)
     draw.line((438, 117, 438, 422), fill=0, width=1)
     draw_event_column(draw, 25, 385, "今日事件", events_for_day(events, now))
-    draw_event_column(draw, 460, 310, "明日时间", events_for_day(events, now + timedelta(days=1)))
+    draw_event_column(draw, 460, 310, "明日事件", events_for_day(events, now + timedelta(days=1)))
     if events_error:
         text(draw, (25, 397), "日程数据暂不可用", 14, fill=70)
     draw.line((20, 433, 780, 433), fill=0, width=2)
@@ -206,6 +205,7 @@ def render(api_base, output):
     try:
         image.save(temp_name, "PNG", optimize=True)
         os.replace(temp_name, output)
+        os.chmod(output, 0o644)
     finally:
         if os.path.exists(temp_name):
             os.unlink(temp_name)

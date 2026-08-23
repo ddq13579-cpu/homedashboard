@@ -9,8 +9,6 @@ services:
       - ./data:/app/data
       # 【新增】把外面的 server.js 实时挂载到容器里的 /app 目录
       - ./server.js:/app/server.js
-      # 【新增】把外面的 public 文件夹也实时挂载进去
-      - ./public:/app/public
       - ./admin:/app/admin
       # 供 Nginx 对外读取的墨水屏 PNG
       - ./output:/app/output

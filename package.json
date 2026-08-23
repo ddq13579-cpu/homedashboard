@@ -5,17 +5,10 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "render:eink": "python3 generate_dashboard.py",
-    "build:dashboard": "tailwindcss -c tailwind.config.js -i public/tailwind.input.css -o public/vendor/tailwind.css --minify"
+    "render:eink": "python3 generate_dashboard.py"
   },
   "dependencies": {
     "express": "^4.19.2",
     "sqlite3": "^5.1.7"
-  },
-  "devDependencies": {
-    "@fullcalendar/core": "^6.1.21",
-    "@fullcalendar/daygrid": "^6.1.21",
-    "@fullcalendar/timegrid": "^6.1.21",
-    "tailwindcss": "^3.4.17"
   }
 }
