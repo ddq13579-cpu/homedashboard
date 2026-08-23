@@ -5,6 +5,7 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
+    "render:eink": "python3 generate_dashboard.py",
     "build:dashboard": "tailwindcss -c tailwind.config.js -i public/tailwind.input.css -o public/vendor/tailwind.css --minify"
   },
   "dependencies": {

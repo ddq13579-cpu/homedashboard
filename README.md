@@ -7,7 +7,19 @@ npm install
 npm start
 ```
 
-访问看板：`http://localhost:8080/`；管理端：`http://localhost:8080/admin/`。
+访问原看板：`http://localhost:8080/`；管理端：`http://localhost:8080/admin/`。
+
+## 墨水屏 PNG 输出
+
+服务会保留原有的管理端输入接口，并用 Pillow 直接绘制固定 **800 × 480**、4 级灰度的 PNG；不依赖浏览器或截图。农历日期复用 Node 的现有 `Intl` 农历日历能力。启动时、日程新增/删除后，以及每 15 分钟会刷新一次图片。输出文件是 `output/dashboard.png`。
+
+使用 Docker Compose 部署时，Nginx 会在 `http://设备IP:8081/dashboard.png` 提供该图片；墨水屏只需定时抓取这个地址。图片以临时文件生成并原子替换，设备不会读到半张图片。
+
+Docker 镜像内已安装 Python、Pillow 和 Noto CJK 中文字体。非 Docker 运行时，需安装相同依赖后执行：
+
+```bash
+python3 generate_dashboard.py
+```
 
 管理端源码位于 `vue-family/`。修改后执行以下命令，并将 `vue-family/dist/` 同步到 `admin/` 后再部署：
 

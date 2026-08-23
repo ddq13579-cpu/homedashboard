@@ -1,4 +1,5 @@
 const crypto = require('crypto');
+const { spawn } = require('child_process');
 const express = require('express');
 const sqlite3 = require('sqlite3').verbose();
 const path = require('path');
@@ -32,6 +33,33 @@ const LOCAL_WEATHER = {
     city: process.env.WEATHER_CITY || process.env.LOCATION || process.env.CITY || '上海'
 };
 
+let einkRenderRunning = false;
+let einkRenderQueued = false;
+
+function requestEinkRender(reason) {
+    if (einkRenderRunning) {
+        einkRenderQueued = true;
+        return;
+    }
+    einkRenderRunning = true;
+    const renderer = spawn('python3', [path.join(__dirname, 'generate_dashboard.py')], {
+        env: { ...process.env, DASHBOARD_API_BASE: `http://127.0.0.1:${port}` },
+        stdio: ['ignore', 'pipe', 'pipe']
+    });
+    let errorOutput = '';
+    renderer.stderr.on('data', (data) => { errorOutput += data.toString(); });
+    renderer.on('error', (err) => console.error(`墨水屏图片刷新失败（${reason}）:`, err.message));
+    renderer.on('close', (code) => {
+        einkRenderRunning = false;
+        if (code === 0) console.log(`墨水屏图片刷新完成（${reason}）`);
+        else console.error(`墨水屏图片刷新失败（${reason}）:`, errorOutput.trim() || `退出码 ${code}`);
+        if (einkRenderQueued) {
+            einkRenderQueued = false;
+            requestEinkRender('合并刷新');
+        }
+    });
+}
+
 app.use(express.json({ limit: '32kb' }));
 
 function run(sql, params = []) {
@@ -61,6 +89,18 @@ function toDatePart(value) {
 
 function toDateTime(date) {
     return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}:${String(date.getSeconds()).padStart(2, '0')}`;
+}
+
+function lunarDateText(date) {
+    try {
+        const parts = new Intl.DateTimeFormat('zh-CN-u-ca-chinese', { month: 'long', day: 'numeric' }).formatToParts(date);
+        const month = parts.find((part) => part.type === 'month')?.value;
+        const day = Number(parts.find((part) => part.type === 'day')?.value);
+        const dayNames = ['初一', '初二', '初三', '初四', '初五', '初六', '初七', '初八', '初九', '初十', '十一', '十二', '十三', '十四', '十五', '十六', '十七', '十八', '十九', '二十', '廿一', '廿二', '廿三', '廿四', '廿五', '廿六', '廿七', '廿八', '廿九', '三十'];
+        return month && dayNames[day - 1] ? `农历${month}${dayNames[day - 1]}` : '';
+    } catch (_) {
+        return '';
+    }
 }
 
 function nextDate(value) {
@@ -205,6 +245,7 @@ app.post('/api/events', async (req, res) => {
         const result = await run(`INSERT INTO events (title, event_type, start_time, end_time, is_all_day, color, repeat_type, repeat_days)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, [title.trim(), event_type, start_time, end_time, is_all_day ? 1 : 0, color || '#3b82f6', finalRepeatType, finalRepeatDays]);
         res.status(201).json({ message: '事件添加成功', id: result.id });
+        requestEinkRender('日程新增');
     } catch (err) {
         res.status(500).json({ error: '保存事件失败' });
     }
@@ -238,6 +279,7 @@ app.post('/api/trips', async (req, res) => {
         }
         await run('COMMIT');
         res.status(201).json({ message: '出差行程已添加', trip_id: tripId, cleanup_at: cleanupAt });
+        requestEinkRender('出差新增');
     } catch (err) {
         try { await run('ROLLBACK'); } catch (_) { /* no open transaction */ }
         res.status(500).json({ error: '保存出差行程失败，未创建任何事件' });
@@ -252,6 +294,7 @@ app.delete('/api/events/:id', async (req, res) => {
         if (!event) return res.status(404).json({ error: '事件不存在' });
         const result = event.trip_id ? await run('DELETE FROM events WHERE trip_id = ?', [event.trip_id]) : await run('DELETE FROM events WHERE id = ?', [id]);
         res.json({ message: event.trip_id ? '整趟出差已删除' : '事件删除成功', deleted: result.changes });
+        requestEinkRender('日程删除');
     } catch (err) {
         res.status(500).json({ error: '删除事件失败' });
     }
@@ -264,6 +307,12 @@ app.get('/api/weather', async (req, res) => {
     } catch (error) {
         res.json(normalizeWeatherPayload(null, LOCAL_WEATHER));
     }
+});
+
+// Supplies the same lunar-calendar value used by the browser dashboard to the Pillow renderer.
+app.get('/api/dashboard/context', (req, res) => {
+    const now = new Date();
+    res.json({ local_time: toDateTime(now), lunar: lunarDateText(now) });
 });
 
 module.exports = {
@@ -286,7 +335,10 @@ app.get('/health', async (req, res) => {
 async function start() {
     await migrate();
     await cleanupExpiredTrips();
-    const server = app.listen(port, () => console.log(`服务器已启动，监听端口 ${port}`));
+    const server = app.listen(port, () => {
+        console.log(`服务器已启动，监听端口 ${port}`);
+        requestEinkRender('服务启动');
+    });
     const shutdown = () => server.close(() => db.close(() => process.exit(0)));
     process.on('SIGTERM', shutdown);
     process.on('SIGINT', shutdown);
@@ -298,3 +350,5 @@ start().catch((err) => {
 });
 
 setInterval(() => cleanupExpiredTrips().catch((err) => console.error('自动清理出差事件失败:', err.message)), 60 * 1000).unref();
+// 天气、时钟和跨天日期需要刷新；数据写入时会额外立即刷新。
+setInterval(() => requestEinkRender('定时刷新'), 15 * 60 * 1000).unref();
