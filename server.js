@@ -14,6 +14,8 @@ const db = new sqlite3.Database(dbPath, (err) => {
 
 const EVENT_TYPES = new Set(['single', 'recurring', 'trip']);
 const REPEAT_TYPES = new Set(['daily', 'weekly']);
+const EVENT_TIME_ZONE = 'Asia/Shanghai';
+const EVENT_TIME_ZONE_OFFSET = '+08:00';
 const DATE_TIME_PATTERN = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}$/;
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const TIME_PATTERN = /^\d{2}:\d{2}$/;
@@ -88,7 +90,19 @@ function toDatePart(value) {
 }
 
 function toDateTime(date) {
-    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}:${String(date.getSeconds()).padStart(2, '0')}`;
+    const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: EVENT_TIME_ZONE,
+        year: 'numeric', month: '2-digit', day: '2-digit',
+        hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'
+    }).formatToParts(date).reduce((result, part) => {
+        if (part.type !== 'literal') result[part.type] = part.value;
+        return result;
+    }, {});
+    return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}:${parts.second}`;
+}
+
+function parseEventDateTime(value) {
+    return new Date(`${value.replace(' ', 'T')}${EVENT_TIME_ZONE_OFFSET}`);
 }
 
 function lunarDateText(date) {
@@ -104,14 +118,14 @@ function lunarDateText(date) {
 }
 
 function nextDate(value) {
-    const date = new Date(`${toDatePart(value)}T00:00:00`);
-    date.setDate(date.getDate() + 1);
+    const date = parseEventDateTime(`${toDatePart(value)} 00:00:00`);
+    date.setTime(date.getTime() + 24 * 60 * 60 * 1000);
     return toDatePart(toDateTime(date));
 }
 
 function isValidDateTime(value) {
     if (typeof value !== 'string' || !DATE_TIME_PATTERN.test(value)) return false;
-    const date = new Date(value.replace(' ', 'T'));
+    const date = parseEventDateTime(value);
     return !Number.isNaN(date.getTime()) && toDateTime(date) === value.replace('T', ' ');
 }
 
@@ -176,15 +190,15 @@ function calendarEvent(row) {
     };
 
     if (row.event_type === 'single' || row.event_type === 'trip') {
-        event.start = row.start_time;
-        event.end = row.end_time;
+        event.start = `${row.start_time.replace(' ', 'T')}${EVENT_TIME_ZONE_OFFSET}`;
+        event.end = `${row.end_time.replace(' ', 'T')}${EVENT_TIME_ZONE_OFFSET}`;
         if (row.event_type === 'trip') event.allDay = true;
         return event;
     }
 
-    const start = new Date(row.start_time.replace(' ', 'T'));
-    const end = new Date(row.end_time.replace(' ', 'T'));
-    const formatTime = (date) => `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}:${String(date.getSeconds()).padStart(2, '0')}`;
+    const start = parseEventDateTime(row.start_time);
+    const end = parseEventDateTime(row.end_time);
+    const formatTime = (date) => toDateTime(date).slice(11);
     event.startTime = formatTime(start);
     event.endTime = formatTime(end);
     event.startRecur = toDatePart(row.start_time);
@@ -203,7 +217,7 @@ function validateStandardEvent(body) {
     if (!normalizedTitle || normalizedTitle.length > 200) return { error: '标题不能为空，且不能超过 200 个字符' };
     if (!EVENT_TYPES.has(event_type) || event_type === 'trip') return { error: '请使用专用出差接口创建出差' };
     if (!isValidDateTime(start_time) || !isValidDateTime(end_time)) return { error: '时间格式必须为 YYYY-MM-DD HH:mm:ss' };
-    if (new Date(start_time.replace(' ', 'T')) >= new Date(end_time.replace(' ', 'T'))) return { error: '结束时间必须晚于开始时间' };
+    if (parseEventDateTime(start_time) >= parseEventDateTime(end_time)) return { error: '结束时间必须晚于开始时间' };
     if (color !== undefined && !COLOR_PATTERN.test(color)) return { error: '颜色格式必须为 #RRGGBB' };
 
     if (event_type === 'recurring') {
@@ -261,8 +275,8 @@ app.post('/api/trips', async (req, res) => {
 
     const personInfo = TRIP_PEOPLE[person];
     const tripId = crypto.randomUUID();
-    const leaveStart = new Date(`${trip_start_date}T${leave_time}:00`);
-    const returnStart = new Date(`${trip_end_date}T${return_time}:00`);
+    const leaveStart = parseEventDateTime(`${trip_start_date} ${leave_time}:00`);
+    const returnStart = parseEventDateTime(`${trip_end_date} ${return_time}:00`);
     const leaveEnd = new Date(leaveStart.getTime() + 2 * 60 * 60 * 1000);
     const returnEnd = new Date(returnStart.getTime() + 2 * 60 * 60 * 1000);
     const cleanupAt = returnEnd.getTime() + 3 * 60 * 60 * 1000;

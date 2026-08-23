@@ -14,6 +14,7 @@ services:
       - ./output:/app/output
     environment:
       EINK_OUTPUT_DIR: /app/output
+      TZ: Asia/Shanghai
     restart: always
   nginx:
     image: nginx:alpine

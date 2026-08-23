@@ -8,6 +8,7 @@ import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.request import urlopen
+from zoneinfo import ZoneInfo
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -24,6 +25,7 @@ FONT_CANDIDATES = [
     "/System/Library/Fonts/PingFang.ttc",
     "/System/Library/Fonts/STHeiti Light.ttc",
 ]
+BEIJING_TZ = ZoneInfo("Asia/Shanghai")
 
 
 def find_font(bold=False):
@@ -58,7 +60,10 @@ def fetch_json(api_base, endpoint):
 
 
 def parse_datetime(value):
-    return datetime.fromisoformat(str(value).replace(" ", "T"))
+    parsed = datetime.fromisoformat(str(value).replace(" ", "T"))
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=BEIJING_TZ)
+    return parsed.astimezone(BEIJING_TZ)
 
 
 def date_key(value):
@@ -66,7 +71,8 @@ def date_key(value):
 
 
 def events_for_day(events, target):
-    start = datetime.combine(target.date(), datetime.min.time())
+    target = target.astimezone(BEIJING_TZ)
+    start = datetime.combine(target.date(), datetime.min.time(), tzinfo=BEIJING_TZ)
     end = start + timedelta(days=1)
     key = date_key(target)
     output = []
@@ -242,7 +248,7 @@ def render(api_base, output):
         now = parse_datetime(context["local_time"])
         lunar = context.get("lunar") or "农历信息暂不可用"
     except Exception:
-        now = datetime.now()
+        now = datetime.now(BEIJING_TZ)
         lunar = os.environ.get("EINK_LUNAR_TEXT", "农历信息暂不可用")
     try:
         events = fetch_json(api_base, "/api/events")
