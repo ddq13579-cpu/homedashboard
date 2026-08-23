@@ -15,20 +15,19 @@ WIDTH, HEIGHT = 800, 480
 ROOT = Path(__file__).resolve().parent
 DEFAULT_OUTPUT = Path(os.environ.get("EINK_OUTPUT_DIR", ROOT / "output")) / "dashboard.png"
 FONT_CANDIDATES = [
+    # Rounded system/deployment choices first; Noto remains the reliable fallback.
+    "/System/Library/Fonts/Hiragino Sans GB.ttc",
+    "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
     "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
     "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
     "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
-    "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
     "/System/Library/Fonts/PingFang.ttc",
     "/System/Library/Fonts/STHeiti Light.ttc",
 ]
 
 
 def find_font(bold=False):
-    candidates = FONT_CANDIDATES[:]
-    if bold:
-        candidates.sort(key=lambda item: "Bold" not in item)
-    for candidate in candidates:
+    for candidate in FONT_CANDIDATES:
         if Path(candidate).is_file():
             return candidate
     raise RuntimeError("找不到可显示中文的字体。请安装 fonts-noto-cjk，或设置 EINK_FONT_PATH。")
@@ -104,7 +103,8 @@ def event_time(event):
 
 
 def text(draw, xy, value, size, bold=False, fill=0, anchor=None):
-    draw.text(xy, value, font=f(size, bold), fill=fill, anchor=anchor)
+    # A light stroke preserves heading emphasis while keeping the rounded glyph shapes.
+    draw.text(xy, value, font=f(size, bold), fill=fill, anchor=anchor, stroke_width=1 if bold else 0, stroke_fill=fill)
 
 
 def ellipsis(draw, value, max_width, font_obj):
@@ -116,47 +116,124 @@ def ellipsis(draw, value, max_width, font_obj):
     return value + suffix
 
 
-def draw_weather(draw, weather):
-    x = 512
-    condition = str(weather.get("text") or "天气待配置").replace("☀️ ", "").replace("☁️ ", "").replace("🌧️ ", "")
-    temperature = weather.get("temperature", "--")
-    text(draw, (x, 16), f"{temperature}℃", 37, True)
-    text(draw, (x + 118, 28), condition, 19, True)
-    high, low = weather.get("high", "--"), weather.get("low", "--")
-    text(draw, (x, 59), f"{high}° / {low}°    湿度 {weather.get('humidity', '--')}%", 15)
-    air = weather.get("air_quality", "--")
-    text(draw, (x, 79), f"{weather.get('city', '本地')}  空气质量 {air}", 14)
+def dashed_line(draw, x1, y1, x2, y2, fill=90, dash=5, gap=4):
+    """Draw a restrained divider that remains legible on grayscale E-Ink."""
+    if y1 == y2:
+        for x in range(x1, x2, dash + gap):
+            draw.line((x, y1, min(x + dash, x2), y2), fill=fill, width=1)
+    else:
+        for y in range(y1, y2, dash + gap):
+            draw.line((x1, y, x2, min(y + dash, y2)), fill=fill, width=1)
 
 
-def draw_event_column(draw, x, width, title, events):
-    text(draw, (x, 119), f"■ {title}", 24, True)
-    content_top, content_bottom = 158, 422
-    if not events:
-        text(draw, (x + 6, 215), "暂无安排", 19)
+def draw_calendar_icon(draw, x, y, size=17):
+    draw.rectangle((x, y + 3, x + size, y + size), outline=0, width=1)
+    draw.line((x, y + 7, x + size, y + 7), fill=0, width=1)
+    draw.line((x + 4, y, x + 4, y + 5), fill=0, width=2)
+    draw.line((x + size - 4, y, x + size - 4, y + 5), fill=0, width=2)
+
+
+def draw_clock_icon(draw, x, y, size=17):
+    draw.ellipse((x, y, x + size, y + size), outline=0, width=1)
+    mid = x + size // 2
+    draw.line((mid, y + 4, mid, y + size // 2), fill=0, width=1)
+    draw.line((mid, y + size // 2, x + size - 4, y + size // 2 + 3), fill=0, width=1)
+
+
+def clean_condition(weather):
+    value = str(weather.get("text") or "天气待配置")
+    for symbol in ("☀️", "☁️", "🌧️", "❄️", "🌫️", "🌬️", "🌤️", "☀", "☁"):
+        value = value.replace(symbol, "")
+    return value.strip() or "天气"
+
+
+def draw_weather_icon(draw, x, y, condition, size=18):
+    """A small Pillow-drawn, monochrome weather mark (never an emoji)."""
+    rainy = any(word in condition for word in ("雨", "雷"))
+    cloudy = any(word in condition for word in ("云", "阴", "雾", "霾"))
+    if not cloudy:
+        draw.ellipse((x + 2, y, x + size - 2, y + size - 4), outline=0, width=2)
+        if rainy:
+            draw.line((x + 6, y + size - 2, x + 4, y + size + 2), fill=0, width=1)
+            draw.line((x + 12, y + size - 2, x + 10, y + size + 2), fill=0, width=1)
         return
-    count = len(events)
-    # Use compact one-line items for dense schedules; show detail only when room permits.
-    show_detail = count <= 3
-    item_height = 60 if show_detail else max(38, min(52, (content_bottom - content_top) // count))
-    gap = max(4, (content_bottom - content_top - item_height * count) // max(1, count - 1))
+    draw.ellipse((x + 1, y + 6, x + 10, y + 14), fill=0)
+    draw.ellipse((x + 6, y + 3, x + 15, y + 14), fill=0)
+    draw.rectangle((x + 4, y + 10, x + size, y + 14), fill=0)
+    if rainy:
+        draw.line((x + 7, y + 16, x + 5, y + 20), fill=0, width=1)
+        draw.line((x + 14, y + 16, x + 12, y + 20), fill=0, width=1)
+
+
+def temperature_range(weather):
+    return f"{weather.get('low', '--')}°～{weather.get('high', '--')}°"
+
+
+def draw_header(draw, now, lunar, weather):
+    weekday = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"][now.weekday()]
+    date = f"{now.year}年{now.month}月{now.day}日"
+    condition = clean_condition(weather)
+    draw_calendar_icon(draw, 20, 19, 17)
+    text(draw, (45, 17), weekday, 23, True)
+    text(draw, (118, 22), "|", 18, fill=90)
+    text(draw, (136, 17), date, 24, True)
+    text(draw, (300, 22), "|", 18, fill=90)
+    text(draw, (318, 22), ellipsis(draw, lunar, 125, f(18)), 18, fill=55)
+    draw_weather_icon(draw, 455, 20, condition, 17)
+    text(draw, (480, 22), ellipsis(draw, f"{condition} {temperature_range(weather)}", 290, f(18)), 18, True)
+    draw.line((18, 60, 782, 60), fill=0, width=1)
+
+
+def draw_today_section(draw, events):
+    x, right = 18, 550
+    draw_calendar_icon(draw, x, 76, 19)
+    text(draw, (x + 28, 69), "今天", 32, True)
+    dashed_line(draw, x, 115, right - 14, 115)
+    events = events[:6]
+    if not events:
+        text(draw, ((x + right) // 2, 263), "今天没有安排", 23, anchor="mm")
+        return
+    time_right = x + 113
+    title_x = time_right + 17
+    row_top, row_height = 121, 49
     for index, event in enumerate(events):
-        y = content_top + index * (item_height + gap)
-        time = event_time(event)
-        event_name = ellipsis(draw, str(event.get("title") or "未命名事件"), width - 80, f(19, True))
-        text(draw, (x, y), time, 18, True)
-        draw.ellipse((x + 61, y + 7, x + 68, y + 14), fill=0)
-        text(draw, (x + 78, y - 2), event_name, 19, True)
-        if show_detail:
-            if event.get("allDay"):
-                detail = "全天安排"
-            elif event.get("end") and event.get("start"):
-                detail = f"{event_time(event)} - {str(event['end']).replace('T', ' ').split(' ')[1][:5]}"
-            else:
-                detail = "家庭日程"
-            text(draw, (x + 78, y + 26), ellipsis(draw, detail, width - 80, f(14)), 14, fill=70)
-        if index < count - 1:
-            line_y = y + 20
-            draw.line((x + 64, line_y, x + 64, min(y + item_height + gap - 4, content_bottom)), fill=100, width=1)
+        y = row_top + index * row_height
+        draw_clock_icon(draw, x + 2, y + 13, 16)
+        text(draw, (x + 27, y + 7), event_time(event), 27, True)
+        draw.line((time_right, y + 8, time_right, y + 39), fill=110, width=1)
+        title = ellipsis(draw, str(event.get("title") or "未命名事件"), right - title_x - 15, f(25))
+        text(draw, (title_x, y + 8), title, 25)
+        if index < len(events) - 1:
+            dashed_line(draw, x, y + row_height - 1, right - 14, y + row_height - 1, fill=135, dash=4, gap=5)
+
+
+def draw_tomorrow_section(draw, events):
+    x, right = 568, 782
+    draw_calendar_icon(draw, x, 78, 17)
+    text(draw, (x + 25, 72), "明天", 29, True)
+    dashed_line(draw, x, 115, right, 115)
+    events = events[:6]
+    if not events:
+        text(draw, ((x + right) // 2, 263), "明天没有安排", 18, anchor="mm")
+        return
+    row_top, row_height = 123, 47
+    for index, event in enumerate(events):
+        y = row_top + index * row_height
+        draw.ellipse((x + 3, y + 16, x + 8, y + 21), fill=0)
+        title = ellipsis(draw, str(event.get("title") or "未命名事件"), right - x - 22, f(22))
+        text(draw, (x + 18, y + 7), title, 22)
+        if index < len(events) - 1:
+            dashed_line(draw, x, y + row_height - 1, right, y + row_height - 1, fill=150, dash=3, gap=6)
+
+
+def draw_weather_footer(draw, weather, now):
+    draw.line((18, 415, 782, 415), fill=0, width=1)
+    tomorrow = weather.get("tomorrow") or {}
+    tomorrow_condition = clean_condition(tomorrow) if tomorrow else "待更新"
+    draw_weather_icon(draw, 20, 433, tomorrow_condition, 16)
+    tomorrow_value = f"明天天气：{tomorrow_condition} {temperature_range(tomorrow)} | 降雨 {tomorrow.get('precipitation', tomorrow.get('rain_probability', '--'))}%"
+    text(draw, (44, 432), ellipsis(draw, tomorrow_value, 730, f(16)), 16)
+    text(draw, (20, 456), f"更新于 {now.strftime('%H:%M')}", 13, fill=90)
 
 
 def render(api_base, output):
@@ -181,21 +258,11 @@ def render(api_base, output):
 
     image = Image.new("L", (WIDTH, HEIGHT), 255)
     draw = ImageDraw.Draw(image)
-    weekday = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"][now.weekday()]
-    text(draw, (22, 16), weekday, 27, True)
-    text(draw, (24, 62), now.strftime("%Y年%-m月%-d日"), 17)
-    text(draw, (210, 63), lunar, 16, fill=55)
-    draw_weather(draw, weather)
-    draw.line((20, 105, 780, 105), fill=0, width=2)
-    draw.line((438, 117, 438, 422), fill=0, width=1)
-    draw_event_column(draw, 25, 385, "今日事件", events_for_day(events, now))
-    draw_event_column(draw, 460, 310, "明日事件", events_for_day(events, now + timedelta(days=1)))
-    if events_error:
-        text(draw, (25, 397), "日程数据暂不可用", 14, fill=70)
-    draw.line((20, 433, 780, 433), fill=0, width=2)
-    text(draw, (24, 446), "家庭看板", 14)
-    text(draw, (400, 446), f"最近更新：{now.strftime('%H:%M')}", 14, anchor="ma")
-    text(draw, (776, 446), "服务器在线", 14, anchor="ra")
+    draw_header(draw, now, lunar, weather)
+    draw.line((550, 69, 550, 404), fill=0, width=1)
+    draw_today_section(draw, events_for_day(events, now))
+    draw_tomorrow_section(draw, events_for_day(events, now + timedelta(days=1)))
+    draw_weather_footer(draw, weather, now)
 
     # Four grayscale levels make the file small and friendly to E-Ink decoders.
     image = image.point(lambda value: 0 if value < 43 else 85 if value < 128 else 170 if value < 213 else 255)
