@@ -132,13 +132,6 @@ def dashed_line(draw, x1, y1, x2, y2, fill=90, dash=5, gap=4):
             draw.line((x1, y, x2, min(y + dash, y2)), fill=fill, width=1)
 
 
-def draw_calendar_icon(draw, x, y, size=17):
-    draw.rectangle((x, y + 3, x + size, y + size), outline=0, width=1)
-    draw.line((x, y + 7, x + size, y + 7), fill=0, width=1)
-    draw.line((x + 4, y, x + 4, y + 5), fill=0, width=2)
-    draw.line((x + size - 4, y, x + size - 4, y + 5), fill=0, width=2)
-
-
 def draw_clock_icon(draw, x, y, size=17):
     draw.ellipse((x, y, x + size, y + size), outline=0, width=1)
     mid = x + size // 2
@@ -176,58 +169,72 @@ def temperature_range(weather):
 
 
 def draw_header(draw, now, lunar, weather):
-    weekday = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"][now.weekday()]
+    weekday = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"][now.weekday()]
     date = f"{now.year}年{now.month}月{now.day}日"
+    lunar_display = lunar[2:] if lunar.startswith("农历") else lunar
     condition = clean_condition(weather)
-    draw_calendar_icon(draw, 20, 19, 17)
-    text(draw, (45, 17), weekday, 23, True)
-    text(draw, (118, 22), "|", 18, fill=90)
-    text(draw, (136, 17), date, 24, True)
-    text(draw, (300, 22), "|", 18, fill=90)
-    text(draw, (318, 22), ellipsis(draw, lunar, 125, f(18)), 18, fill=55)
-    draw_weather_icon(draw, 455, 20, condition, 17)
-    text(draw, (480, 22), ellipsis(draw, f"{condition} {temperature_range(weather)}", 290, f(18)), 18, True)
+    weekday_size, date_size, detail_size = 35, 36, 27
+    weekday_x = 20
+    weekday_right = weekday_x + draw.textlength(weekday, font=f(weekday_size, True))
+    first_separator_x = weekday_right + 5
+    date_x = first_separator_x + 15
+    date_right = date_x + draw.textlength(date, font=f(date_size, True))
+    second_separator_x = date_right + 5
+    lunar_x = second_separator_x + 15
+    weather_icon_x = 522
+    lunar_width = weather_icon_x - lunar_x - 6
+
+    text(draw, (weekday_x, 8), weekday, weekday_size, True)
+    text(draw, (first_separator_x, 14), "|", detail_size, True, fill=90)
+    text(draw, (date_x, 8), date, date_size, True)
+    text(draw, (second_separator_x, 14), "|", detail_size, True, fill=90)
+    text(draw, (lunar_x, 14), ellipsis(draw, lunar_display, lunar_width, f(detail_size, True)), detail_size, True, fill=55)
+    draw_weather_icon(draw, weather_icon_x, 18, condition, 26)
+    weather_text_x = weather_icon_x + 32
+    text(draw, (weather_text_x, 14), ellipsis(draw, f"{condition} {temperature_range(weather)}", 782 - weather_text_x, f(detail_size, True)), detail_size, True)
     draw.line((18, 60, 782, 60), fill=0, width=1)
 
 
 def draw_today_section(draw, events):
     x, right = 18, 550
-    draw_calendar_icon(draw, x, 76, 19)
-    text(draw, (x + 28, 69), "今天", 32, True)
+    text(draw, (x, 69), "今天", 32, True)
     dashed_line(draw, x, 115, right - 14, 115)
-    events = events[:6]
+    # Doubling the reminder type requires taller rows; show the four entries that
+    # fit cleanly above the weather footer instead of allowing text to overlap.
+    events = events[:4]
     if not events:
-        text(draw, ((x + right) // 2, 263), "今天没有安排", 23, anchor="mm")
+        text(draw, ((x + right) // 2, 263), "今天没有安排", 23, True, anchor="mm")
         return
-    time_right = x + 113
+    # A 54 px time label such as "08:00" needs a wider column than the
+    # original layout; retain a clear gap before the reminder title.
+    time_right = x + 182
     title_x = time_right + 17
-    row_top, row_height = 121, 49
+    row_top, row_height = 121, 69
     for index, event in enumerate(events):
         y = row_top + index * row_height
-        draw_clock_icon(draw, x + 2, y + 13, 16)
-        text(draw, (x + 27, y + 7), event_time(event), 27, True)
-        draw.line((time_right, y + 8, time_right, y + 39), fill=110, width=1)
-        title = ellipsis(draw, str(event.get("title") or "未命名事件"), right - title_x - 15, f(25))
-        text(draw, (title_x, y + 8), title, 25)
+        draw_clock_icon(draw, x + 2, y + 21, 24)
+        text(draw, (x + 34, y + 3), event_time(event), 54, True)
+        draw.line((time_right, y + 8, time_right, y + 59), fill=110, width=1)
+        title = ellipsis(draw, str(event.get("title") or "未命名事件"), right - title_x - 15, f(50, True))
+        text(draw, (title_x, y + 5), title, 50, True)
         if index < len(events) - 1:
             dashed_line(draw, x, y + row_height - 1, right - 14, y + row_height - 1, fill=135, dash=4, gap=5)
 
 
 def draw_tomorrow_section(draw, events):
     x, right = 568, 782
-    draw_calendar_icon(draw, x, 78, 17)
-    text(draw, (x + 25, 72), "明天", 29, True)
+    text(draw, (x, 72), "明天", 29, True)
     dashed_line(draw, x, 115, right, 115)
-    events = events[:6]
+    events = events[:4]
     if not events:
         text(draw, ((x + right) // 2, 263), "明天没有安排", 18, anchor="mm")
         return
-    row_top, row_height = 123, 47
+    row_top, row_height = 123, 69
     for index, event in enumerate(events):
         y = row_top + index * row_height
-        draw.ellipse((x + 3, y + 16, x + 8, y + 21), fill=0)
-        title = ellipsis(draw, str(event.get("title") or "未命名事件"), right - x - 22, f(22))
-        text(draw, (x + 18, y + 7), title, 22)
+        draw.ellipse((x + 3, y + 27, x + 8, y + 32), fill=0)
+        title = ellipsis(draw, str(event.get("title") or "未命名事件"), right - x - 22, f(44))
+        text(draw, (x + 18, y + 8), title, 44)
         if index < len(events) - 1:
             dashed_line(draw, x, y + row_height - 1, right, y + row_height - 1, fill=150, dash=3, gap=6)
 
@@ -236,10 +243,14 @@ def draw_weather_footer(draw, weather, now):
     draw.line((18, 415, 782, 415), fill=0, width=1)
     tomorrow = weather.get("tomorrow") or {}
     tomorrow_condition = clean_condition(tomorrow) if tomorrow else "待更新"
-    draw_weather_icon(draw, 20, 433, tomorrow_condition, 16)
-    tomorrow_value = f"明天天气：{tomorrow_condition} {temperature_range(tomorrow)} | 降雨 {tomorrow.get('precipitation', tomorrow.get('rain_probability', '--'))}%"
-    text(draw, (44, 432), ellipsis(draw, tomorrow_value, 730, f(16)), 16)
-    text(draw, (20, 456), f"更新于 {now.strftime('%H:%M')}", 13, fill=90)
+    weather_size, updated_size = 32, 30
+    updated_value = f"更新于 {now.strftime('%H:%M')}"
+    updated_width = draw.textlength(updated_value, font=f(updated_size))
+    weather_max_width = 782 - 52 - updated_width - 20
+    draw_weather_icon(draw, 20, 429, tomorrow_condition, 24)
+    tomorrow_value = f"明天天气：{tomorrow_condition} {temperature_range(tomorrow)}"
+    text(draw, (52, 425), ellipsis(draw, tomorrow_value, weather_max_width, f(weather_size)), weather_size)
+    text(draw, (782, 427), updated_value, updated_size, fill=90, anchor="rt")
 
 
 def render(api_base, output):
