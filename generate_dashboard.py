@@ -232,7 +232,6 @@ def draw_today_section(draw, events):
     row_top, row_height = 152, 65
     for index, event in enumerate(events):
         y = row_top + index * row_height
-        draw_clock_icon(draw, x + 2, y + 19, 24)
         text(draw, (x + 34, y + 3), event_time(event), 54, True)
         draw.line((time_right, y + 7, time_right, y + 56), fill=110, width=1)
         title = ellipsis(draw, str(event.get("title") or "未命名事件"), right - title_x - 15, f(50, True))
@@ -252,7 +251,6 @@ def draw_tomorrow_section(draw, events):
     row_top, row_height = 154, 65
     for index, event in enumerate(events):
         y = row_top + index * row_height
-        draw.ellipse((x + 3, y + 25, x + 8, y + 30), fill=0)
         title = ellipsis(draw, str(event.get("title") or "未命名事件"), right - x - 22, f(44))
         text(draw, (x + 18, y + 8), title, 44)
         if index < len(events) - 1:
