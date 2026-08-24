@@ -20,7 +20,36 @@ test('normalizeWeatherPayload converts OpenWeatherMap data into dashboard fields
     comfort: '31°C',
     air_quality: '--',
     source: 'openweathermap',
-    city: '上海·闵行'
+    city: '上海·闵行',
+    tomorrow: null
+  });
+});
+
+test('normalizeWeatherPayload converts QWeather now, forecast, and air-quality data', () => {
+  const payload = normalizeWeatherPayload({
+    now: { text: '多云', temp: '29', feelsLike: '32', humidity: '71' },
+    forecast: {
+      daily: [
+        { tempMax: '32', tempMin: '26', textDay: '多云' },
+        { tempMax: '31', tempMin: '25', textDay: '小雨' }
+      ]
+    },
+    air: { indexes: [{ code: 'cn-aqi', aqiDisplay: '42', category: '优' }] }
+  });
+
+  assert.deepEqual(payload, {
+    offline: false,
+    text: '☁️ 多云',
+    temperature: 29,
+    high: 32,
+    low: 26,
+    humidity: 71,
+    comfort: '32°C',
+    air_quality: 'AQI 42 优',
+    city: '上海·闵行',
+    source: 'qweather',
+    icon_code: null,
+    tomorrow: { text: '小雨', high: 31, low: 25, icon: '🌧️', icon_code: null }
   });
 });
 

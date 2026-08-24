@@ -41,9 +41,14 @@ npm run build
 | `WEATHER_LOW` | `--` | 本地天气兜底最低温度 |
 | `WEATHER_HUMIDITY` | `--` | 本地天气兜底湿度 |
 | `WEATHER_CITY` | `上海` | 天气接口所用城市 |
-| `WEATHER_PROVIDER` | `wttr` | 天气提供商，可选 `wttr`、`openweathermap`、`weatherapi` |
-| `WEATHER_API_KEY` | `--` | `openweathermap` 或 `weatherapi` 的 API Key |
+| `WEATHER_PROVIDER` | `qweather` | 天气提供商，可选 `qweather`、`wttr`、`openweathermap`、`weatherapi` |
+| `QWEATHER_API_KEY` | `--` | 和风天气 API Key（优先于 `WEATHER_API_KEY`） |
+| `QWEATHER_API_HOST` | `--` | 和风天气控制台“设置”中的专属 API Host，必填 |
+| `QWEATHER_LOCATION` | `121.382,31.112` | 和风天气经纬度，格式为“经度,纬度” |
+| `WEATHER_API_KEY` | `--` | `openweathermap`、`weatherapi` 或和风天气的兼容 API Key |
 | `WEATHER_API_URL` | `--` | 自定义天气接口地址，优先级最高 |
+
+和风天气需要同时配置 API Key 与专属 API Host。复制 `.env.example` 为 `.env` 后填入两项配置；Docker Compose 会自动加载该文件。
 
 ## 出差规则
 

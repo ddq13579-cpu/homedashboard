@@ -12,6 +12,8 @@ services:
       - ./admin:/app/admin
       # 供 Nginx 对外读取的墨水屏 PNG
       - ./output:/app/output
+    env_file:
+      - .env
     environment:
       EINK_OUTPUT_DIR: /app/output
       TZ: Asia/Shanghai

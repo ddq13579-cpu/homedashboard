@@ -29,6 +29,7 @@ function normalizeWeatherText(text) {
 
 function extractWeatherDescription(payload) {
     if (!payload || typeof payload !== 'object') return null;
+    if (payload.now?.text) return payload.now.text;
     if (payload.current?.condition?.text) return payload.current.condition.text;
     if (payload.current_condition?.[0]?.weatherDesc?.[0]?.value) return payload.current_condition[0].weatherDesc[0].value;
     if (payload.weather?.[0]?.description) return payload.weather[0].description;
@@ -56,6 +57,52 @@ function formatTemperature(value) {
 
 function resolveCity(payload, fallbackCity) {
     return '上海·闵行';
+}
+
+function qWeatherAirQuality(payload, fallbackAirQuality) {
+    const indexes = payload?.air?.indexes;
+    if (!Array.isArray(indexes)) return fallbackAirQuality;
+    const index = indexes.find((item) => item.code === 'cn-aqi')
+        || indexes.find((item) => item.code === 'qaqi')
+        || indexes[0];
+    if (!index) return fallbackAirQuality;
+    const value = index.aqiDisplay ?? index.aqi;
+    if (value === undefined || value === null || value === '') return fallbackAirQuality;
+    return ["AQI", value, index.category].filter(Boolean).join(' ');
+}
+
+function qWeatherTomorrow(daily) {
+    if (!daily) return null;
+    const description = daily.textDay || daily.textNight || '天气';
+    return {
+        text: normalizeWeatherText(description),
+        high: Math.round(toNumber(daily.tempMax) ?? NaN) || daily.tempMax || '--',
+        low: Math.round(toNumber(daily.tempMin) ?? NaN) || daily.tempMin || '--',
+        icon: iconFromText(description),
+        icon_code: daily.iconDay || daily.iconNight || null
+    };
+}
+
+function normalizeQWeatherPayload(payload, fallback, fallbackCity, fallbackAirQuality) {
+    const now = payload.now || {};
+    const daily = Array.isArray(payload.forecast?.daily) ? payload.forecast.daily : [];
+    const today = daily[0] || {};
+    const description = normalizeWeatherText(now.text || today.textDay || '天气');
+    const temperature = Math.round(toNumber(now.temp) ?? toNumber(today.tempMax) ?? 0);
+    return {
+        offline: false,
+        text: `${iconFromText(description)} ${description}`,
+        temperature,
+        high: Math.round(toNumber(today.tempMax) ?? temperature),
+        low: Math.round(toNumber(today.tempMin) ?? temperature),
+        humidity: Math.round(toNumber(now.humidity) ?? 0),
+        comfort: formatTemperature(toNumber(now.feelsLike) ?? temperature),
+        air_quality: qWeatherAirQuality(payload, fallbackAirQuality),
+        city: resolveCity(payload, fallbackCity),
+        source: 'qweather',
+        icon_code: now.icon || today.iconDay || null,
+        tomorrow: qWeatherTomorrow(daily[1])
+    };
 }
 
 function normalizeWeatherPayload(payload, fallback = {}) {
@@ -93,6 +140,10 @@ function normalizeWeatherPayload(payload, fallback = {}) {
             source: 'local',
             tomorrow: extractTomorrowForecast(payload)
         };
+    }
+
+    if (payload.now && payload.forecast?.daily) {
+        return normalizeQWeatherPayload(payload, fallback, fallbackCity, fallbackAirQuality);
     }
 
     if (payload.current && payload.location) {
@@ -224,7 +275,7 @@ function extractTomorrowForecast(payload) {
 }
 
 async function fetchWeatherPayload() {
-    const provider = (process.env.WEATHER_PROVIDER || 'wttr').toLowerCase();
+    const provider = (process.env.WEATHER_PROVIDER || 'qweather').toLowerCase();
     const customUrl = process.env.WEATHER_API_URL;
     const locationQuery = '上海市闵行区';
     const alternativeLocationQuery = 'Minhang, Shanghai, China';
@@ -235,6 +286,36 @@ async function fetchWeatherPayload() {
         const response = await fetch(customUrl);
         if (!response.ok) throw new Error(`天气接口请求失败: ${response.status}`);
         return response.json();
+    }
+
+    if (provider === 'qweather') {
+        const apiKey = process.env.QWEATHER_API_KEY || process.env.WEATHER_API_KEY;
+        const apiHost = process.env.QWEATHER_API_HOST;
+        const location = process.env.QWEATHER_LOCATION || `${lon},${lat}`;
+        const [locationLon, locationLat] = location.split(',').map((part) => part.trim());
+        const airLon = locationLon || lon;
+        const airLat = locationLat || lat;
+        if (!apiKey) throw new Error('缺少 QWEATHER_API_KEY');
+        if (!apiHost) throw new Error('缺少 QWEATHER_API_HOST（请在和风天气控制台的“设置”中获取专属 API Host）');
+
+        const baseUrl = apiHost.startsWith('http') ? apiHost.replace(/\/$/, '') : `https://${apiHost.replace(/\/$/, '')}`;
+        const headers = { 'X-QW-Api-Key': apiKey };
+        const request = async (path) => {
+            const response = await fetch(`${baseUrl}${path}`, { headers });
+            if (!response.ok) throw new Error(`和风天气接口请求失败: ${response.status}`);
+            const data = await response.json();
+            if (data.code && data.code !== '200') throw new Error(`和风天气接口返回错误: ${data.code}`);
+            return data;
+        };
+        const [now, forecast, air] = await Promise.all([
+            request(`/v7/weather/now?location=${encodeURIComponent(location)}&lang=zh`),
+            request(`/v7/weather/3d?location=${encodeURIComponent(location)}&lang=zh`),
+            request(`/airquality/v1/current/${encodeURIComponent(airLat)}/${encodeURIComponent(airLon)}?lang=zh`).catch((error) => {
+                console.error('获取和风空气质量失败:', error.message);
+                return null;
+            })
+        ]);
+        return { now: now.now, forecast, air };
     }
 
     if (provider === 'openweathermap') {

@@ -16,7 +16,9 @@ WIDTH, HEIGHT = 800, 480
 ROOT = Path(__file__).resolve().parent
 DEFAULT_OUTPUT = Path(os.environ.get("EINK_OUTPUT_DIR", ROOT / "output")) / "dashboard.png"
 FONT_CANDIDATES = [
-    # Rounded system/deployment choices first; Noto remains the reliable fallback.
+    str(ROOT / "fonts/HarmonyOS_Sans_SC_Regular.ttf"),
+    str(ROOT / "fonts/HarmonyOS_Sans_SC_Medium.ttf"),
+    str(ROOT / "fonts/HarmonyOS_Sans_SC_Bold.ttf"),
     "/System/Library/Fonts/Hiragino Sans GB.ttc",
     "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
     "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
@@ -28,15 +30,30 @@ FONT_CANDIDATES = [
 BEIJING_TZ = ZoneInfo("Asia/Shanghai")
 
 
-def find_font(bold=False):
-    for candidate in FONT_CANDIDATES:
+HARMONYOS_FONT_FILES = {
+    400: ROOT / "fonts/HarmonyOS_Sans_SC_Regular.ttf",
+    500: ROOT / "fonts/HarmonyOS_Sans_SC_Medium.ttf",
+    700: ROOT / "fonts/HarmonyOS_Sans_SC_Bold.ttf",
+}
+
+
+def find_font(weight=400):
+    bundled = HARMONYOS_FONT_FILES.get(weight, HARMONYOS_FONT_FILES[400])
+    candidates = [
+        str(bundled),
+        str(Path.home() / "Library/Fonts" / bundled.name),
+        "/usr/local/share/fonts/" + bundled.name,
+        "/usr/share/fonts/truetype/harmonyos/" + bundled.name,
+    ]
+    candidates.extend(FONT_CANDIDATES)
+    for candidate in candidates:
         if Path(candidate).is_file():
             return candidate
-    raise RuntimeError("找不到可显示中文的字体。请安装 fonts-noto-cjk，或设置 EINK_FONT_PATH。")
+    raise RuntimeError("找不到可显示中文的字体。请安装 HarmonyOS Sans SC，或设置 EINK_FONT_PATH。")
 
 
-def font(size, bold=False):
-    path = os.environ.get("EINK_FONT_PATH") or find_font(bold)
+def font(size, weight=400):
+    path = os.environ.get("EINK_FONT_PATH") or find_font(weight)
     try:
         return ImageFont.truetype(path, size, index=0)
     except OSError as error:
@@ -46,10 +63,11 @@ def font(size, bold=False):
 FONTS = {}
 
 
-def f(size, bold=False):
-    key = (size, bold)
+def f(size, bold=False, weight=None):
+    weight = 700 if bold else (weight or 400)
+    key = (size, weight)
     if key not in FONTS:
-        FONTS[key] = font(size, bold)
+        FONTS[key] = font(size, weight)
     return FONTS[key]
 
 
@@ -108,9 +126,9 @@ def event_time(event):
     return start.replace("T", " ").split(" ")[1][:5] if " " in start.replace("T", " ") else "全天"
 
 
-def text(draw, xy, value, size, bold=False, fill=0, anchor=None):
+def text(draw, xy, value, size, bold=False, fill=0, anchor=None, weight=None):
     # A light stroke preserves heading emphasis while keeping the rounded glyph shapes.
-    draw.text(xy, value, font=f(size, bold), fill=fill, anchor=anchor, stroke_width=1 if bold else 0, stroke_fill=fill)
+    draw.text(xy, value, font=f(size, bold, weight), fill=fill, anchor=anchor, stroke_width=1 if bold else 0, stroke_fill=fill)
 
 
 def ellipsis(draw, value, max_width, font_obj):
@@ -146,19 +164,22 @@ def clean_condition(weather):
     return value.strip() or "天气"
 
 
-def draw_weather_icon(draw, x, y, condition, size=18):
-    """A small Pillow-drawn, monochrome weather mark (never an emoji)."""
-    rainy = any(word in condition for word in ("雨", "雷"))
-    cloudy = any(word in condition for word in ("云", "阴", "雾", "霾"))
-    if not cloudy:
+def draw_weather_icon(draw, x, y, condition, size=18, icon_code=None):
+    """Draw a monochrome equivalent of the corresponding QWeather icon code."""
+    code = str(icon_code or "")
+    rainy = code.startswith("3") or any(word in condition for word in ("雨", "雷"))
+    partly_cloudy = code in {"101", "102", "103"}
+    cloudy = partly_cloudy or code in {"104", "151", "152", "153"} or any(word in condition for word in ("云", "阴", "雾", "霾"))
+    sunny = code in {"100", "150"} or (not cloudy and not rainy)
+
+    if sunny or partly_cloudy:
         draw.ellipse((x + 2, y, x + size - 2, y + size - 4), outline=0, width=2)
-        if rainy:
-            draw.line((x + 6, y + size - 2, x + 4, y + size + 2), fill=0, width=1)
-            draw.line((x + 12, y + size - 2, x + 10, y + size + 2), fill=0, width=1)
-        return
-    draw.ellipse((x + 1, y + 6, x + 10, y + 14), fill=0)
-    draw.ellipse((x + 6, y + 3, x + 15, y + 14), fill=0)
-    draw.rectangle((x + 4, y + 10, x + size, y + 14), fill=0)
+        if sunny:
+            return
+    if cloudy or rainy:
+        draw.ellipse((x + 1, y + 6, x + 10, y + 14), fill=0)
+        draw.ellipse((x + 6, y + 3, x + 15, y + 14), fill=0)
+        draw.rectangle((x + 4, y + 10, x + size, y + 14), fill=0)
     if rainy:
         draw.line((x + 7, y + 16, x + 5, y + 20), fill=0, width=1)
         draw.line((x + 14, y + 16, x + 12, y + 20), fill=0, width=1)
@@ -175,30 +196,29 @@ def draw_header(draw, now, lunar, weather):
     condition = clean_condition(weather)
     weekday_size, date_size, detail_size = 35, 36, 27
     weekday_x = 20
-    weekday_right = weekday_x + draw.textlength(weekday, font=f(weekday_size, True))
+    weekday_right = weekday_x + draw.textlength(weekday, font=f(weekday_size))
     first_separator_x = weekday_right + 5
     date_x = first_separator_x + 15
-    date_right = date_x + draw.textlength(date, font=f(date_size, True))
+    date_right = date_x + draw.textlength(date, font=f(date_size))
     second_separator_x = date_right + 5
     lunar_x = second_separator_x + 15
-    weather_icon_x = 522
-    lunar_width = weather_icon_x - lunar_x - 6
+    lunar_width = 782 - lunar_x
 
-    text(draw, (weekday_x, 8), weekday, weekday_size, True)
-    text(draw, (first_separator_x, 14), "|", detail_size, True, fill=90)
-    text(draw, (date_x, 8), date, date_size, True)
-    text(draw, (second_separator_x, 14), "|", detail_size, True, fill=90)
-    text(draw, (lunar_x, 14), ellipsis(draw, lunar_display, lunar_width, f(detail_size, True)), detail_size, True, fill=55)
-    draw_weather_icon(draw, weather_icon_x, 18, condition, 26)
-    weather_text_x = weather_icon_x + 32
-    text(draw, (weather_text_x, 14), ellipsis(draw, f"{condition} {temperature_range(weather)}", 782 - weather_text_x, f(detail_size, True)), detail_size, True)
-    draw.line((18, 60, 782, 60), fill=0, width=1)
+    text(draw, (weekday_x, 8), weekday, weekday_size)
+    text(draw, (first_separator_x, 14), "|", detail_size, fill=90)
+    text(draw, (date_x, 8), date, date_size)
+    text(draw, (second_separator_x, 14), "|", detail_size, fill=90)
+    text(draw, (lunar_x, 14), ellipsis(draw, lunar_display, lunar_width, f(detail_size)), detail_size, fill=55)
+    draw_weather_icon(draw, 20, 58, condition, 24, weather.get("icon_code"))
+    weather_value = f"今天 {condition} {weather.get('temperature', '--')}°  |  空气质量 {weather.get('air_quality', '--')}"
+    text(draw, (52, 56), ellipsis(draw, weather_value, 730, f(detail_size)), detail_size)
+    draw.line((18, 100, 782, 100), fill=0, width=1)
 
 
 def draw_today_section(draw, events):
     x, right = 18, 550
-    text(draw, (x, 69), "今天", 32, True)
-    dashed_line(draw, x, 115, right - 14, 115)
+    text(draw, (x, 108), "今天", 29, True)
+    dashed_line(draw, x, 146, right - 14, 146)
     # Doubling the reminder type requires taller rows; show the four entries that
     # fit cleanly above the weather footer instead of allowing text to overlap.
     events = events[:4]
@@ -209,12 +229,12 @@ def draw_today_section(draw, events):
     # original layout; retain a clear gap before the reminder title.
     time_right = x + 182
     title_x = time_right + 17
-    row_top, row_height = 121, 69
+    row_top, row_height = 152, 65
     for index, event in enumerate(events):
         y = row_top + index * row_height
-        draw_clock_icon(draw, x + 2, y + 21, 24)
+        draw_clock_icon(draw, x + 2, y + 19, 24)
         text(draw, (x + 34, y + 3), event_time(event), 54, True)
-        draw.line((time_right, y + 8, time_right, y + 59), fill=110, width=1)
+        draw.line((time_right, y + 7, time_right, y + 56), fill=110, width=1)
         title = ellipsis(draw, str(event.get("title") or "未命名事件"), right - title_x - 15, f(50, True))
         text(draw, (title_x, y + 5), title, 50, True)
         if index < len(events) - 1:
@@ -223,16 +243,16 @@ def draw_today_section(draw, events):
 
 def draw_tomorrow_section(draw, events):
     x, right = 568, 782
-    text(draw, (x, 72), "明天", 29, True)
-    dashed_line(draw, x, 115, right, 115)
+    text(draw, (x, 110), "明天", 27, True)
+    dashed_line(draw, x, 146, right, 146)
     events = events[:4]
     if not events:
         text(draw, ((x + right) // 2, 263), "明天没有安排", 18, anchor="mm")
         return
-    row_top, row_height = 123, 69
+    row_top, row_height = 154, 65
     for index, event in enumerate(events):
         y = row_top + index * row_height
-        draw.ellipse((x + 3, y + 27, x + 8, y + 32), fill=0)
+        draw.ellipse((x + 3, y + 25, x + 8, y + 30), fill=0)
         title = ellipsis(draw, str(event.get("title") or "未命名事件"), right - x - 22, f(44))
         text(draw, (x + 18, y + 8), title, 44)
         if index < len(events) - 1:
@@ -247,7 +267,7 @@ def draw_weather_footer(draw, weather, now):
     updated_value = f"更新于 {now.strftime('%H:%M')}"
     updated_width = draw.textlength(updated_value, font=f(updated_size))
     weather_max_width = 782 - 52 - updated_width - 20
-    draw_weather_icon(draw, 20, 429, tomorrow_condition, 24)
+    draw_weather_icon(draw, 20, 429, tomorrow_condition, 24, tomorrow.get("icon_code"))
     tomorrow_value = f"明天天气：{tomorrow_condition} {temperature_range(tomorrow)}"
     text(draw, (52, 425), ellipsis(draw, tomorrow_value, weather_max_width, f(weather_size)), weather_size)
     text(draw, (782, 427), updated_value, updated_size, fill=90, anchor="rt")
@@ -276,7 +296,7 @@ def render(api_base, output):
     image = Image.new("L", (WIDTH, HEIGHT), 255)
     draw = ImageDraw.Draw(image)
     draw_header(draw, now, lunar, weather)
-    draw.line((550, 69, 550, 404), fill=0, width=1)
+    draw.line((550, 109, 550, 404), fill=0, width=1)
     draw_today_section(draw, events_for_day(events, now))
     draw_tomorrow_section(draw, events_for_day(events, now + timedelta(days=1)))
     draw_weather_footer(draw, weather, now)
