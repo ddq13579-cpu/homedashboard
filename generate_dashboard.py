@@ -209,8 +209,11 @@ def draw_header(draw, now, lunar, weather):
     text(draw, (second_separator_x, 14), "|", detail_size, fill=90)
     text(draw, (lunar_x, 14), ellipsis(draw, lunar_display, lunar_width, f(detail_size)), detail_size, fill=55)
     draw_weather_icon(draw, 20, 58, condition, 24, weather.get("icon_code"))
-    weather_value = f"今天 {condition} {weather.get('temperature', '--')}°  |  降雨概率 {weather.get('rain_probability', '--')}%  |  空气质量 {weather.get('air_quality', '--')}"
-    text(draw, (52, 56), ellipsis(draw, weather_value, 730, f(detail_size)), detail_size)
+    weather_value = f"今天 {condition} {weather.get('temperature', '--')}°  最高 {weather.get('high', '--')}°  最低 {weather.get('low', '--')}°  |  降雨概率 {weather.get('rain_probability', '--')}%  |  空气质量 {weather.get('air_quality', '--')}"
+    weather_size = detail_size
+    while weather_size > 18 and draw.textlength(weather_value, font=f(weather_size)) > 730:
+        weather_size -= 1
+    text(draw, (52, 56), weather_value, weather_size)
     draw.line((18, 100, 782, 100), fill=0, width=1)
 
 

@@ -55,6 +55,52 @@ function formatTemperature(value) {
     return Number.isFinite(parsed) ? `${Math.round(parsed)}°C` : '--';
 }
 
+function formatRainProbability(value) {
+    const parsed = toNumber(value);
+    return Number.isFinite(parsed) ? Math.round(parsed) : '--';
+}
+
+function shanghaiDate(value) {
+    const parts = new Intl.DateTimeFormat('en-US', {
+        timeZone: 'Asia/Shanghai',
+        year: 'numeric', month: '2-digit', day: '2-digit'
+    }).formatToParts(new Date(value));
+    const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+    return `${values.year}-${values.month}-${values.day}`;
+}
+
+function addDays(dateText, days) {
+    const date = new Date(`${dateText}T00:00:00+08:00`);
+    date.setTime(date.getTime() + days * 24 * 60 * 60 * 1000);
+    return shanghaiDate(date);
+}
+
+function maxHourlyRainProbability(hourly, currentTime = new Date()) {
+    if (!Array.isArray(hourly)) return { today: '--', tomorrow: '--' };
+
+    const current = new Date(currentTime);
+    const currentHour = new Date(current);
+    currentHour.setMinutes(0, 0, 0);
+    const sixHourEnd = new Date(currentHour.getTime() + 6 * 60 * 60 * 1000);
+    const today = shanghaiDate(current);
+    const tomorrow = addDays(today, 1);
+    const todayValues = [];
+    const tomorrowValues = [];
+
+    for (const item of hourly) {
+        const forecastTime = new Date(item?.fxTime);
+        const probability = toNumber(item?.pop);
+        if (!Number.isFinite(forecastTime.getTime()) || !Number.isFinite(probability)) continue;
+        if (forecastTime > current && forecastTime < sixHourEnd) todayValues.push(probability);
+        if (shanghaiDate(forecastTime) === tomorrow) tomorrowValues.push(probability);
+    }
+
+    return {
+        today: todayValues.length ? formatRainProbability(Math.max(...todayValues)) : '--',
+        tomorrow: tomorrowValues.length ? formatRainProbability(Math.max(...tomorrowValues)) : '--'
+    };
+}
+
 function resolveCity(payload, fallbackCity) {
     return '上海·闵行';
 }
@@ -83,10 +129,11 @@ function qWeatherTomorrow(daily) {
     };
 }
 
-function normalizeQWeatherPayload(payload, fallback, fallbackCity, fallbackAirQuality) {
+function normalizeQWeatherPayload(payload, fallback, fallbackCity, fallbackAirQuality, currentTime) {
     const now = payload.now || {};
     const daily = Array.isArray(payload.forecast?.daily) ? payload.forecast.daily : [];
     const today = daily[0] || {};
+    const rainProbability = maxHourlyRainProbability(payload.hourly, currentTime);
     const description = normalizeWeatherText(now.text || today.textDay || '天气');
     const temperature = Math.round(toNumber(now.temp) ?? toNumber(today.tempMax) ?? 0);
     return {
@@ -101,11 +148,13 @@ function normalizeQWeatherPayload(payload, fallback, fallbackCity, fallbackAirQu
         city: resolveCity(payload, fallbackCity),
         source: 'qweather',
         icon_code: now.icon || today.iconDay || null,
+        rain_probability: rainProbability.today,
+        tomorrow_rain_probability: rainProbability.tomorrow,
         tomorrow: qWeatherTomorrow(daily[1])
     };
 }
 
-function normalizeWeatherPayload(payload, fallback = {}) {
+function normalizeWeatherPayload(payload, fallback = {}, currentTime) {
     const fallbackCity = fallback.city || fallback.location || process.env.WEATHER_CITY || '上海';
     const fallbackComfort = fallback.comfort || '--';
     const fallbackAirQuality = fallback.air_quality || '--';
@@ -143,7 +192,7 @@ function normalizeWeatherPayload(payload, fallback = {}) {
     }
 
     if (payload.now && payload.forecast?.daily) {
-        return normalizeQWeatherPayload(payload, fallback, fallbackCity, fallbackAirQuality);
+        return normalizeQWeatherPayload(payload, fallback, fallbackCity, fallbackAirQuality, currentTime);
     }
 
     if (payload.current && payload.location) {
@@ -307,15 +356,16 @@ async function fetchWeatherPayload() {
             if (data.code && data.code !== '200') throw new Error(`和风天气接口返回错误: ${data.code}`);
             return data;
         };
-        const [now, forecast, air] = await Promise.all([
+        const [now, forecast, hourly, air] = await Promise.all([
             request(`/v7/weather/now?location=${encodeURIComponent(location)}&lang=zh`),
             request(`/v7/weather/3d?location=${encodeURIComponent(location)}&lang=zh`),
+            request(`/v7/weather/168h?location=${encodeURIComponent(location)}&lang=zh`),
             request(`/airquality/v1/current/${encodeURIComponent(airLat)}/${encodeURIComponent(airLon)}?lang=zh`).catch((error) => {
                 console.error('获取和风空气质量失败:', error.message);
                 return null;
             })
         ]);
-        return { now: now.now, forecast, air };
+        return { now: now.now, forecast, hourly: hourly.hourly, air };
     }
 
     if (provider === 'openweathermap') {

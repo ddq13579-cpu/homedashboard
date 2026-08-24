@@ -26,6 +26,7 @@ test('normalizeWeatherPayload converts OpenWeatherMap data into dashboard fields
 });
 
 test('normalizeWeatherPayload converts QWeather now, forecast, and air-quality data', () => {
+  const currentTime = new Date('2026-08-25T10:30:00+08:00');
   const payload = normalizeWeatherPayload({
     now: { text: '多云', temp: '29', feelsLike: '32', humidity: '71' },
     forecast: {
@@ -34,8 +35,16 @@ test('normalizeWeatherPayload converts QWeather now, forecast, and air-quality d
         { tempMax: '31', tempMin: '25', textDay: '小雨' }
       ]
     },
+    hourly: [
+      { fxTime: '2026-08-25T10:00+08:00', pop: '20' },
+      { fxTime: '2026-08-25T11:00+08:00', pop: '45' },
+      { fxTime: '2026-08-25T12:00+08:00', pop: '80' },
+      { fxTime: '2026-08-25T17:00+08:00', pop: '99' },
+      { fxTime: '2026-08-26T02:00+08:00', pop: '35' },
+      { fxTime: '2026-08-26T14:00+08:00', pop: '75' }
+    ],
     air: { indexes: [{ code: 'cn-aqi', aqiDisplay: '42', category: '优' }] }
-  });
+  }, {}, currentTime);
 
   assert.deepEqual(payload, {
     offline: false,
@@ -49,6 +58,8 @@ test('normalizeWeatherPayload converts QWeather now, forecast, and air-quality d
     city: '上海·闵行',
     source: 'qweather',
     icon_code: null,
+    rain_probability: 80,
+    tomorrow_rain_probability: 75,
     tomorrow: { text: '小雨', high: 31, low: 25, icon: '🌧️', icon_code: null }
   });
 });
