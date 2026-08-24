@@ -15,6 +15,8 @@ from PIL import Image, ImageDraw, ImageFont
 WIDTH, HEIGHT = 800, 480
 ROOT = Path(__file__).resolve().parent
 DEFAULT_OUTPUT = Path(os.environ.get("EINK_OUTPUT_DIR", ROOT / "output")) / "dashboard.png"
+QWEATHER_ICON_FONT = ROOT / "QWeather-Icons-1.8.0/font/fonts/qweather-icons.ttf"
+QWEATHER_ICON_MAP = json.loads((ROOT / "QWeather-Icons-1.8.0/font/qweather-icons.json").read_text())
 FONT_CANDIDATES = [
     str(ROOT / "fonts/HarmonyOS_Sans_SC_Regular.ttf"),
     str(ROOT / "fonts/HarmonyOS_Sans_SC_Medium.ttf"),
@@ -61,6 +63,7 @@ def font(size, weight=400):
 
 
 FONTS = {}
+ICON_FONTS = {}
 
 
 def f(size, bold=False, weight=None):
@@ -69,6 +72,15 @@ def f(size, bold=False, weight=None):
     if key not in FONTS:
         FONTS[key] = font(size, weight)
     return FONTS[key]
+
+
+def qweather_icon_font(size):
+    if size not in ICON_FONTS:
+        try:
+            ICON_FONTS[size] = ImageFont.truetype(str(QWEATHER_ICON_FONT), size)
+        except OSError as error:
+            raise RuntimeError(f"无法加载和风天气图标字体 {QWEATHER_ICON_FONT}: {error}") from error
+    return ICON_FONTS[size]
 
 
 def fetch_json(api_base, endpoint):
@@ -165,24 +177,11 @@ def clean_condition(weather):
 
 
 def draw_weather_icon(draw, x, y, condition, size=18, icon_code=None):
-    """Draw a monochrome equivalent of the corresponding QWeather icon code."""
-    code = str(icon_code or "")
-    rainy = code.startswith("3") or any(word in condition for word in ("雨", "雷"))
-    partly_cloudy = code in {"101", "102", "103"}
-    cloudy = partly_cloudy or code in {"104", "151", "152", "153"} or any(word in condition for word in ("云", "阴", "雾", "霾"))
-    sunny = code in {"100", "150"} or (not cloudy and not rainy)
-
-    if sunny or partly_cloudy:
-        draw.ellipse((x + 2, y, x + size - 2, y + size - 4), outline=0, width=2)
-        if sunny:
-            return
-    if cloudy or rainy:
-        draw.ellipse((x + 1, y + 6, x + 10, y + 14), fill=0)
-        draw.ellipse((x + 6, y + 3, x + 15, y + 14), fill=0)
-        draw.rectangle((x + 4, y + 10, x + size, y + 14), fill=0)
-    if rainy:
-        draw.line((x + 7, y + 16, x + 5, y + 20), fill=0, width=1)
-        draw.line((x + 14, y + 16, x + 12, y + 20), fill=0, width=1)
+    """Draw the matching glyph from the bundled QWeather icon font."""
+    codepoint = QWEATHER_ICON_MAP.get(str(icon_code or ""))
+    if codepoint is None:
+        return
+    draw.text((x, y), chr(codepoint), font=qweather_icon_font(size), fill=0, anchor="lt")
 
 
 def temperature_range(weather):
@@ -210,7 +209,7 @@ def draw_header(draw, now, lunar, weather):
     text(draw, (second_separator_x, 14), "|", detail_size, fill=90)
     text(draw, (lunar_x, 14), ellipsis(draw, lunar_display, lunar_width, f(detail_size)), detail_size, fill=55)
     draw_weather_icon(draw, 20, 58, condition, 24, weather.get("icon_code"))
-    weather_value = f"今天 {condition} {weather.get('temperature', '--')}°  |  空气质量 {weather.get('air_quality', '--')}"
+    weather_value = f"今天 {condition} {weather.get('temperature', '--')}°  |  降雨概率 {weather.get('rain_probability', '--')}%  |  空气质量 {weather.get('air_quality', '--')}"
     text(draw, (52, 56), ellipsis(draw, weather_value, 730, f(detail_size)), detail_size)
     draw.line((18, 100, 782, 100), fill=0, width=1)
 
@@ -266,7 +265,7 @@ def draw_weather_footer(draw, weather, now):
     updated_width = draw.textlength(updated_value, font=f(updated_size))
     weather_max_width = 782 - 52 - updated_width - 20
     draw_weather_icon(draw, 20, 429, tomorrow_condition, 24, tomorrow.get("icon_code"))
-    tomorrow_value = f"明天天气：{tomorrow_condition} {temperature_range(tomorrow)}"
+    tomorrow_value = f"明天天气：{tomorrow_condition} {temperature_range(tomorrow)}  降雨概率 {weather.get('tomorrow_rain_probability', '--')}%"
     text(draw, (52, 425), ellipsis(draw, tomorrow_value, weather_max_width, f(weather_size)), weather_size)
     text(draw, (782, 427), updated_value, updated_size, fill=90, anchor="rt")
 
