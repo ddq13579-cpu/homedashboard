@@ -263,7 +263,7 @@ def draw_weather_footer(draw, weather, now):
     draw.line((18, 415, 782, 415), fill=0, width=1)
     tomorrow = weather.get("tomorrow") or {}
     tomorrow_condition = clean_condition(tomorrow) if tomorrow else "待更新"
-    weather_size, updated_size = 32, 30
+    weather_size, updated_size = 27, 27
     updated_value = f"更新于 {now.strftime('%H:%M')}"
     updated_width = draw.textlength(updated_value, font=f(updated_size))
     weather_max_width = 782 - 52 - updated_width - 20
