@@ -4,5 +4,6 @@ vue-family/dist/
 data/*.sqlite
 data/*.sqlite-shm
 data/*.sqlite-wal
+data/holiday-cache/
 .DS_Store
 .env

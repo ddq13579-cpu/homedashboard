@@ -9,6 +9,7 @@
   },
   "dependencies": {
     "express": "^4.19.2",
+    "lunar-javascript": "^1.7.7",
     "sqlite3": "^5.1.7"
   }
 }

@@ -6,10 +6,15 @@ import json
 import os
 import tempfile
 from datetime import datetime, timedelta
+from io import BytesIO
 from pathlib import Path
 from urllib.request import urlopen
 from zoneinfo import ZoneInfo
 
+try:
+    import cairosvg
+except (ImportError, ModuleNotFoundError, OSError):
+    cairosvg = None
 from PIL import Image, ImageDraw, ImageFont
 
 WIDTH, HEIGHT = 800, 480
@@ -107,6 +112,8 @@ def events_for_day(events, target):
     key = date_key(target)
     output = []
     for event in events:
+        if event.get("eventType") == "trip":
+            continue
         days = event.get("daysOfWeek")
         if days is not None:
             if target.weekday() == 6:
@@ -119,14 +126,64 @@ def events_for_day(events, target):
                 continue
             if event.get("endRecur") and key >= event["endRecur"]:
                 continue
+            if event.get("endTime"):
+                try:
+                    event_end = datetime.strptime(f"{key} {event['endTime']}", "%Y-%m-%d %H:%M").replace(tzinfo=BEIJING_TZ)
+                    if target >= event_end:
+                        continue
+                except ValueError:
+                    pass
         else:
             try:
-                if parse_datetime(event["start"]) >= end or parse_datetime(event["end"]) <= start:
+                event_start = parse_datetime(event["start"])
+                event_end = parse_datetime(event["end"])
+                if event_start >= end or event_end <= start:
+                    continue
+                if target >= event_end:
                     continue
             except (KeyError, ValueError):
                 continue
         output.append(event)
     return sorted(output, key=lambda item: event_time(item))
+
+
+def trip_reminder_events_for_day(events, target):
+    target = target.astimezone(BEIJING_TZ)
+    start = datetime.combine(target.date(), datetime.min.time(), tzinfo=BEIJING_TZ)
+    end = start + timedelta(days=1)
+    output = []
+    for event in events:
+        if event.get("eventType") != "trip":
+            continue
+        person = event.get("person") or "father"
+        person_label = "妈妈" if person == "mother" else "爸爸"
+        location = str(event.get("title") or "").replace(f"{person_label}出差", "").strip()
+        if not location:
+            location = "出差"
+        for marker, timestamp in (("出发", event.get("tripDepartureAt") or event.get("trip_departure_at")), ("回家", event.get("tripReturnAt") or event.get("trip_return_at"))):
+            if not timestamp:
+                continue
+            try:
+                when = parse_datetime(timestamp)
+            except (TypeError, ValueError):
+                continue
+            if not (start <= when < end):
+                continue
+            reminder_end = when + timedelta(minutes=30)
+            if target >= reminder_end:
+                continue
+            summary = "出差" if marker == "出发" else "回来"
+            output.append({
+                "id": f"trip-{event.get('id', 'new')}-{marker}",
+                "title": f"{person_label}{summary}",
+                "start": when.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                "end": reminder_end.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                "startTime": when.strftime("%H:%M"),
+                "tripReminder": True,
+                "tomorrowReminder": True,
+                "allDay": False,
+            })
+    return sorted(output, key=lambda item: item.get("startTime", "00:00"))
 
 
 def event_time(event):
@@ -184,14 +241,100 @@ def draw_weather_icon(draw, x, y, condition, size=18, icon_code=None):
     draw.text((x, y), chr(codepoint), font=qweather_icon_font(size), fill=0, anchor="lt")
 
 
+def person_is_home(events, person, when):
+    if person not in {"father", "mother"}:
+        return True
+    target = when.astimezone(BEIJING_TZ)
+    for event in events:
+        row_person = event.get("person") or event.get("tripPerson")
+        if row_person != person:
+            continue
+        departure = event.get("tripDepartureAt") or event.get("trip_departure_at")
+        return_at = event.get("tripReturnAt") or event.get("trip_return_at")
+        if not departure or not return_at:
+            continue
+        try:
+            departure_dt = parse_datetime(departure)
+            return_dt = parse_datetime(return_at)
+            if departure_dt <= target < return_dt:
+                return False
+        except (TypeError, ValueError):
+            continue
+    return True
+
+
+def load_family_icon(is_male, is_home, size):
+    if cairosvg is None:
+        fallback = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(fallback)
+        fill = 0 if is_home else 255
+        outline = 0 if not is_home else None
+        if is_male:
+            draw.ellipse((size * 0.3, size * 0.06, size * 0.7, size * 0.36), fill=fill, outline=outline)
+            draw.rounded_rectangle((size * 0.24, size * 0.32, size * 0.76, size * 0.88), radius=5, fill=fill, outline=outline)
+        else:
+            draw.ellipse((size * 0.28, size * 0.08, size * 0.72, size * 0.38), fill=fill, outline=outline)
+            draw.rounded_rectangle((size * 0.2, size * 0.35, size * 0.8, size * 0.92), radius=6, fill=fill, outline=outline)
+        return fallback
+
+    name = "man" if is_male else "girl"
+    filename = f"{name}.svg" if is_home else (f"{name}-outline.svg" if is_male else "girl-outlline.svg")
+    icon_path = ROOT / "icons" / filename
+    if not icon_path.exists():
+        raise FileNotFoundError(f"缺少家庭状态图标：{icon_path}")
+    svg_bytes = icon_path.read_bytes()
+    png_bytes = cairosvg.svg2png(bytestring=svg_bytes, output_width=size, output_height=size)
+    return Image.open(BytesIO(png_bytes)).convert("RGBA")
+
+
+def load_status_icon(filename, size):
+    icon_path = ROOT / "icons" / filename
+    if not icon_path.exists():
+        raise FileNotFoundError(f"缺少状态图标：{icon_path}")
+    if cairosvg is None:
+        fallback = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(fallback)
+        if filename == "home.svg":
+            draw.polygon([(size * 0.2, size * 0.45), (size * 0.5, size * 0.2), (size * 0.8, size * 0.45)], fill=0)
+            draw.rectangle((size * 0.28, size * 0.45, size * 0.72, size * 0.82), fill=0)
+            draw.rectangle((size * 0.42, size * 0.6, size * 0.58, size * 0.82), fill=255)
+        elif filename == "airplane.svg":
+            draw.polygon([(size * 0.15, size * 0.52), (size * 0.72, size * 0.3), (size * 0.56, size * 0.5), (size * 0.72, size * 0.68), (size * 0.15, size * 0.52)], fill=0)
+            draw.line((size * 0.52, size * 0.5, size * 0.32, size * 0.5), fill=0, width=2)
+        return fallback
+    svg_bytes = icon_path.read_bytes()
+    png_bytes = cairosvg.svg2png(bytestring=svg_bytes, output_width=size, output_height=size)
+    return Image.open(BytesIO(png_bytes)).convert("RGBA")
+
+
+def draw_trip_presence_icons(image, now, events):
+    overlay = Image.new("RGBA", image.size, (0, 0, 0, 0))
+    icon_size = 29
+    status_size = 29
+    x = 320
+    y = 109
+    for person, is_male in (("father", True), ("mother", False)):
+        is_home = person_is_home(events, person, now)
+        icon = load_family_icon(is_male, is_home, icon_size)
+        overlay.paste(icon, (x, y), icon)
+        status_filename = "home.svg" if is_home else "airplane.svg"
+        status_icon = load_status_icon(status_filename, status_size)
+        status_x = x + icon_size + 5
+        status_y = y
+        overlay.paste(status_icon, (status_x, status_y), status_icon)
+        x += 34 + 12 * 5
+    return Image.alpha_composite(image.convert("RGBA"), overlay).convert("L")
+
+
 def temperature_range(weather):
     return f"{weather.get('low', '--')}°～{weather.get('high', '--')}°"
 
 
-def draw_header(draw, now, lunar, weather):
+def draw_header(draw, now, lunar, weather, solar_term="", public_holidays=None):
     weekday = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"][now.weekday()]
     date = f"{now.year}年{now.month}月{now.day}日"
     lunar_display = lunar[2:] if lunar.startswith("农历") else lunar
+    calendar_details = "  ".join(part for part in [solar_term, *(public_holidays or [])] if part)
     condition = clean_condition(weather)
     weekday_size, date_size, detail_size = 35, 36, 27
     weekday_x = 20
@@ -201,13 +344,16 @@ def draw_header(draw, now, lunar, weather):
     date_right = date_x + draw.textlength(date, font=f(date_size))
     second_separator_x = date_right + 5
     lunar_x = second_separator_x + 15
-    lunar_width = 782 - lunar_x
+    lunar_right = lunar_x + draw.textlength(lunar_display, font=f(detail_size))
+    calendar_details_x = lunar_right + 15
 
     text(draw, (weekday_x, 8), weekday, weekday_size)
     text(draw, (first_separator_x, 14), "|", detail_size, fill=90)
     text(draw, (date_x, 8), date, date_size)
     text(draw, (second_separator_x, 14), "|", detail_size, fill=90)
-    text(draw, (lunar_x, 14), ellipsis(draw, lunar_display, lunar_width, f(detail_size)), detail_size, fill=55)
+    text(draw, (lunar_x, 14), lunar_display, detail_size, fill=55)
+    if calendar_details:
+        text(draw, (calendar_details_x, 8), ellipsis(draw, calendar_details, 782 - calendar_details_x, f(date_size)), date_size, fill=55)
     draw_weather_icon(draw, 20, 58, condition, 24, weather.get("icon_code"))
     weather_value = f"今天 {condition} {weather.get('temperature', '--')}°  最高 {weather.get('high', '--')}°  最低 {weather.get('low', '--')}°  |  降雨概率 {weather.get('rain_probability', '--')}%  |  空气质量 {weather.get('air_quality', '--')}"
     weather_size = detail_size
@@ -217,16 +363,20 @@ def draw_header(draw, now, lunar, weather):
     draw.line((18, 100, 782, 100), fill=0, width=1)
 
 
-def draw_today_section(draw, events):
+def draw_today_section(draw, events, now=None, presence_events=None):
     x, right = 18, 550
     text(draw, (x, 108), "今天", 29, True)
+    if now is not None:
+        image = draw._image
+        image = draw_trip_presence_icons(image, now, presence_events if presence_events is not None else events)
+        draw = ImageDraw.Draw(image)
     dashed_line(draw, x, 146, right - 14, 146)
     # Doubling the reminder type requires taller rows; show the four entries that
     # fit cleanly above the weather footer instead of allowing text to overlap.
     events = events[:4]
     if not events:
         text(draw, ((x + right) // 2, 263), "今天没有安排", 23, True, anchor="mm")
-        return
+        return image
     # A 54 px time label such as "08:00" needs a wider column than the
     # original layout; retain a clear gap before the reminder title.
     time_right = x + 182
@@ -240,6 +390,7 @@ def draw_today_section(draw, events):
         text(draw, (title_x, y + 5), title, 50, True)
         if index < len(events) - 1:
             dashed_line(draw, x, y + row_height - 1, right - 14, y + row_height - 1, fill=135, dash=4, gap=5)
+    return image
 
 
 def draw_tomorrow_section(draw, events):
@@ -278,9 +429,13 @@ def render(api_base, output):
         context = fetch_json(api_base, "/api/dashboard/context")
         now = parse_datetime(context["local_time"])
         lunar = context.get("lunar") or "农历信息暂不可用"
+        solar_term = context.get("solar_term") or ""
+        public_holidays = context.get("public_holidays") or []
     except Exception:
         now = datetime.now(BEIJING_TZ)
         lunar = os.environ.get("EINK_LUNAR_TEXT", "农历信息暂不可用")
+        solar_term = ""
+        public_holidays = []
     try:
         events = fetch_json(api_base, "/api/events")
     except Exception as error:
@@ -295,10 +450,24 @@ def render(api_base, output):
 
     image = Image.new("L", (WIDTH, HEIGHT), 255)
     draw = ImageDraw.Draw(image)
-    draw_header(draw, now, lunar, weather)
+    draw_header(draw, now, lunar, weather, solar_term, public_holidays)
     draw.line((550, 109, 550, 404), fill=0, width=1)
-    draw_today_section(draw, events_for_day(events, now))
-    draw_tomorrow_section(draw, events_for_day(events, now + timedelta(days=1)))
+    today_events = sorted(
+        events_for_day(events, now) + trip_reminder_events_for_day(events, now),
+        key=lambda item: event_time(item)
+    )
+    image = draw_today_section(draw, today_events, now, events)
+    draw = ImageDraw.Draw(image)
+    tomorrow_start = now + timedelta(days=1)
+    tomorrow_events = [
+        *trip_reminder_events_for_day(events, tomorrow_start),
+        *[
+            event for event in events_for_day(events, tomorrow_start)
+            if event.get("tomorrowReminder") is True
+        ]
+    ]
+    tomorrow_events.sort(key=lambda item: event_time(item))
+    draw_tomorrow_section(draw, tomorrow_events)
     draw_weather_footer(draw, weather, now)
 
     # Four grayscale levels make the file small and friendly to E-Ink decoders.

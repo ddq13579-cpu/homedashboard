@@ -1,7 +1,7 @@
 <template>
   <main class="admin-page">
     <h1>管理后台</h1>
-    <el-form :model="form" label-width="84px" @submit.prevent="submitEvent">
+    <el-form :model="form" label-width="84px" @submit.prevent="submitEvent(false)">
       <el-form-item label="类型">
         <el-select v-model="form.event_type">
           <el-option label="单次事件" value="single" />
@@ -14,34 +14,38 @@
       </el-form-item>
 
       <template v-if="form.event_type === 'trip'">
-        <el-alert title="出差会以“全天、出发、返回”三项显示，并在返程结束三小时后自动删除。" type="info" :closable="false" class="trip-note" />
+        <el-alert title="出差保留一条记录，用于判断该时间段内的人不在家，并默认显示在明日提醒；返程结束一小时后会自动清理。" type="info" :closable="false" class="trip-note" />
         <el-form-item label="出差人员">
           <el-radio-group v-model="form.person">
-            <el-radio value="father">爸爸（蓝色）</el-radio>
-            <el-radio value="mother">妈妈（粉色）</el-radio>
+            <el-radio value="father">爸爸</el-radio>
+            <el-radio value="mother">妈妈</el-radio>
           </el-radio-group>
         </el-form-item>
         <el-form-item label="出差地点"><el-input v-model="form.location" placeholder="例如：上海、北京" /></el-form-item>
-        <el-form-item label="出差日期">
+        <el-form-item label="出发时间">
           <div class="picker-stack">
-            <el-date-picker v-model="form.trip_start_date" type="date" value-format="YYYY-MM-DD" placeholder="开始日期" :editable="false" :clearable="false" class="compact-picker" />
-            <span class="date-divider">至</span>
-            <el-date-picker v-model="form.trip_end_date" type="date" value-format="YYYY-MM-DD" placeholder="结束日期" :editable="false" :clearable="false" class="compact-picker" />
+            <el-date-picker v-model="form.departure_date" type="date" value-format="YYYY-MM-DD" placeholder="出发日期" :editable="false" :clearable="false" class="compact-picker" />
+            <el-time-picker v-model="form.departure_time" format="HH:mm" value-format="HH:mm" placeholder="出发时间" :editable="false" class="time-input" />
           </div>
         </el-form-item>
-        <el-form-item label="出发时间"><el-time-picker v-model="form.leave_time" format="HH:mm" value-format="HH:mm" :editable="false" /></el-form-item>
-        <el-form-item label="返回时间"><el-time-picker v-model="form.return_time" format="HH:mm" value-format="HH:mm" :editable="false" /></el-form-item>
+        <el-form-item label="回家时间">
+          <div class="picker-stack">
+            <el-date-picker v-model="form.return_date" type="date" value-format="YYYY-MM-DD" placeholder="回家日期" :editable="false" :clearable="false" class="compact-picker" />
+            <el-time-picker v-model="form.return_time" format="HH:mm" value-format="HH:mm" placeholder="回家时间" :editable="false" class="time-input" />
+          </div>
+        </el-form-item>
       </template>
 
       <template v-else>
         <template v-if="form.event_type === 'recurring'">
           <el-form-item label="重复频率">
-            <el-select v-model="form.repeat_type"><el-option label="每天重复" value="daily" /><el-option label="每周重复" value="weekly" /></el-select>
+            <el-select v-model="form.repeat_type"><el-option label="每周重复" value="weekly" /><el-option label="中国大陆工作日" value="working_days" /></el-select>
           </el-form-item>
           <el-form-item v-if="form.repeat_type === 'weekly'" label="选择星期">
             <el-checkbox-group v-model="form.repeat_days">
               <el-checkbox v-for="day in weekdays" :key="day.value" :value="day.value">{{ day.label }}</el-checkbox>
             </el-checkbox-group>
+            <el-checkbox :model-value="form.repeat_days.length === weekdays.length" @change="toggleAllWeekdays">每天</el-checkbox>
           </el-form-item>
         </template>
         <el-form-item label="开始时间">
@@ -50,14 +54,14 @@
             <el-time-picker v-model="form.start_time" format="HH:mm" value-format="HH:mm" :editable="false" class="time-input" />
           </div>
         </el-form-item>
-        <el-form-item label="结束时间">
-          <div class="picker-stack">
-            <el-date-picker v-model="form.end_date" type="date" value-format="YYYY-MM-DD" :editable="false" :clearable="false" class="compact-picker" />
-            <el-time-picker v-model="form.end_time" format="HH:mm" value-format="HH:mm" :editable="false" class="time-input" />
-          </div>
+        <el-form-item v-if="form.event_type === 'recurring'" label="重复结束日期">
+          <el-date-picker v-model="form.recurrence_end_date" type="date" value-format="YYYY-MM-DD" :editable="false" :clearable="false" class="compact-picker" />
         </el-form-item>
       </template>
-      <el-form-item><el-button type="primary" native-type="submit" :loading="saving">保存</el-button></el-form-item>
+      <el-form-item>
+        <el-button type="primary" native-type="submit" :loading="saving">保存</el-button>
+        <el-button v-if="form.event_type !== 'trip'" :loading="saving" @click="submitEvent(true)">保存并在明日事件里提醒</el-button>
+      </el-form-item>
     </el-form>
 
     <el-divider>当前活动列表</el-divider>
@@ -65,14 +69,14 @@
       <el-table :data="eventList" row-key="id" class="event-table">
         <el-table-column label="活动名称" min-width="220">
           <template #default="{ row }">
-            <div class="event-name">{{ row.title || '未命名活动' }}</div>
+            <div class="event-name">{{ row.event_type === 'trip' ? tripSummary(row) : (row.title || '未命名活动') }}</div>
           </template>
         </el-table-column>
         <el-table-column label="开始日期" min-width="120">
-          <template #default="{ row }">{{ formatDate(row.start_time) }}</template>
+          <template #default="{ row }">{{ row.event_type === 'trip' ? formatDate(row.trip_departure_at || row.start_time) : formatDate(row.start_time) }}</template>
         </el-table-column>
         <el-table-column label="结束日期" min-width="120">
-          <template #default="{ row }">{{ formatDate(row.end_time) }}</template>
+          <template #default="{ row }">{{ row.event_type === 'trip' ? formatDate(row.trip_return_at || row.end_time) : (row.event_type === 'recurring' ? row.recurrence_end_date : formatDate(row.end_time)) }}</template>
         </el-table-column>
         <el-table-column label="操作" width="100" fixed="right">
           <template #default="{ row }">
@@ -85,14 +89,17 @@
 </template>
 
 <script setup>
-import { onMounted, ref, watch, nextTick } from 'vue';
+import { onBeforeUnmount, onMounted, ref, watch, nextTick } from 'vue';
 import axios from 'axios';
 import { ElMessage, ElMessageBox } from 'element-plus';
 
 const weekdays = [{ value: 1, label: '周一' }, { value: 2, label: '周二' }, { value: 3, label: '周三' }, { value: 4, label: '周四' }, { value: 5, label: '周五' }, { value: 6, label: '周六' }, { value: 0, label: '周日' }];
-const form = ref({ title: '', event_type: 'single', start_date: '', start_time: '', end_date: '', end_time: '', is_all_day: false, repeat_type: 'daily', repeat_days: [], person: 'father', location: '', trip_start_date: '', trip_end_date: '', leave_time: '', return_time: '' });
+const form = ref({ title: '', event_type: 'single', start_date: '', start_time: '', recurrence_end_date: '', is_all_day: false, repeat_type: 'weekly', repeat_days: [], person: 'father', location: '', departure_date: '', departure_time: '', return_date: '', return_time: '' });
 const eventList = ref([]);
 const saving = ref(false);
+let viewportMeta;
+let viewportContent;
+let viewportResetTimer;
 
 const fetchEvents = async () => {
   try { eventList.value = (await axios.get('/api/admin/events')).data; }
@@ -105,13 +112,51 @@ const formatDate = (dateTime) => {
   return String(dateTime).split(' ')[0];
 };
 
-const submitEvent = async () => {
+const formatDateTime = (dateTime) => {
+  if (!dateTime) return '';
+  const value = String(dateTime).trim();
+  return value.length >= 16 ? value.slice(0, 16).replace('T', ' ') : value;
+};
+
+const tripSummary = (row) => {
+  if (row.event_type !== 'trip') return row.title || '未命名活动';
+  const person = row.person === 'mother' ? '妈妈' : '爸爸';
+  const departure = row.trip_departure_at ? formatDateTime(row.trip_departure_at) : formatDateTime(row.start_time);
+  const returnAt = row.trip_return_at ? formatDateTime(row.trip_return_at) : formatDateTime(row.end_time);
+  const locationText = String(row.title || '').replace(new RegExp(`^${person}出差`), '').trim();
+  const suffix = locationText ? `${locationText}` : '出差';
+  return `${person}：${suffix}（${departure} ～ ${returnAt}）`;
+};
+
+const toggleAllWeekdays = (checked) => {
+  form.value.repeat_days = checked ? weekdays.map((day) => day.value) : [];
+};
+
+const submitEvent = async (tomorrowReminder) => {
   saving.value = true;
   try {
     if (form.value.event_type === 'trip') {
-      await axios.post('/api/trips', { person: form.value.person, location: form.value.location, trip_start_date: form.value.trip_start_date, trip_end_date: form.value.trip_end_date, leave_time: form.value.leave_time, return_time: form.value.return_time });
+      await axios.post('/api/trips', {
+        person: form.value.person,
+        location: form.value.location,
+        departure_date: form.value.departure_date,
+        departure_time: form.value.departure_time,
+        return_date: form.value.return_date,
+        return_time: form.value.return_time
+      });
     } else {
-      const payload = { title: form.value.title, event_type: form.value.event_type, start_time: toDateTime(form.value.start_date, form.value.start_time), end_time: toDateTime(form.value.end_date, form.value.end_time), is_all_day: form.value.is_all_day, repeat_type: form.value.repeat_type, repeat_days: form.value.repeat_days };
+      const payload = {
+        title: form.value.title,
+        event_type: form.value.event_type,
+        start_time: toDateTime(form.value.start_date, form.value.start_time),
+        is_all_day: form.value.is_all_day,
+        tomorrow_reminder: tomorrowReminder
+      };
+      if (form.value.event_type === 'recurring') {
+        payload.recurrence_end_date = form.value.recurrence_end_date;
+        payload.repeat_type = form.value.repeat_type;
+        payload.repeat_days = form.value.repeat_days;
+      }
       await axios.post('/api/events', payload);
     }
     ElMessage.success('保存成功');
@@ -123,7 +168,7 @@ const submitEvent = async () => {
 
 const deleteEvent = async (id) => {
   try {
-    await ElMessageBox.confirm('删除出差中的任一项目会删除整趟出差，是否继续？', '确认删除', { type: 'warning' });
+    await ElMessageBox.confirm('确认删除？', '确认删除', { type: 'warning' });
     await axios.delete(`/api/events/${id}`);
     ElMessage.success('删除成功');
     await fetchEvents();
@@ -141,9 +186,30 @@ const setDateInputsReadonly = () => {
   });
 };
 
+const resetMobileViewport = () => {
+  if (!viewportMeta || !window.matchMedia('(max-width: 600px)').matches) return;
+
+  window.clearTimeout(viewportResetTimer);
+  viewportResetTimer = window.setTimeout(() => {
+    const activeElement = document.activeElement;
+    if (activeElement instanceof HTMLInputElement || activeElement instanceof HTMLTextAreaElement) return;
+
+    viewportMeta.setAttribute('content', `${viewportContent}, maximum-scale=1`);
+    window.setTimeout(() => viewportMeta.setAttribute('content', viewportContent), 100);
+  });
+};
+
 onMounted(() => {
   fetchEvents();
   setDateInputsReadonly();
+  viewportMeta = document.querySelector('meta[name="viewport"]');
+  viewportContent = viewportMeta?.getAttribute('content') || 'width=device-width, initial-scale=1.0';
+  document.addEventListener('focusout', resetMobileViewport);
+});
+
+onBeforeUnmount(() => {
+  window.clearTimeout(viewportResetTimer);
+  document.removeEventListener('focusout', resetMobileViewport);
 });
 
 // Re-apply readonly if form layout changes (e.g. switching event type)
@@ -165,6 +231,9 @@ h1 { text-align: center; margin-bottom: 12px; font-size: 22px; }
   .picker-stack { flex-direction: column; align-items: stretch; }
   .time-input { width: 100%; }
   .date-divider { display: none; }
+  :deep(.el-input__inner),
+  :deep(.el-textarea__inner),
+  :deep(.el-select__selected-item) { font-size: 16px; }
 }
 .table-scroll { overflow-x: auto; max-width: 100%; }
 .event-table { width: 100%; min-width: 620px; table-layout: auto; }

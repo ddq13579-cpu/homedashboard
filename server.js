@@ -26,17 +26,21 @@ loadLocalEnvFile(path.join(__dirname, '.env'));
 const { spawn } = require('child_process');
 const express = require('express');
 const sqlite3 = require('sqlite3').verbose();
+const { Solar } = require('lunar-javascript');
 const { getWeatherData, normalizeWeatherPayload } = require('./weather');
 
 const app = express();
 const port = Number(process.env.PORT) || 8080;
 const dbPath = process.env.DB_PATH || path.join(__dirname, 'data', 'database.sqlite');
+const holidayCacheDirectory = path.join(__dirname, 'data', 'holiday-cache');
+const CHINA_HOLIDAY_DATA_URL = 'https://raw.githubusercontent.com/NateScarlet/holiday-cn/master';
+const CHINA_HOLIDAY_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const db = new sqlite3.Database(dbPath, (err) => {
     if (err) console.error('数据库连接失败:', err.message);
 });
 
 const EVENT_TYPES = new Set(['single', 'recurring', 'trip']);
-const REPEAT_TYPES = new Set(['daily', 'weekly']);
+const REPEAT_TYPES = new Set(['daily', 'weekly', 'working_days']);
 const EVENT_TIME_ZONE = 'Asia/Shanghai';
 const EVENT_TIME_ZONE_OFFSET = '+08:00';
 const DATE_TIME_PATTERN = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}$/;
@@ -128,6 +132,61 @@ function parseEventDateTime(value) {
     return new Date(`${value.replace(' ', 'T')}${EVENT_TIME_ZONE_OFFSET}`);
 }
 
+function isChinaHolidayCalendar(data, year) {
+    return data && data.year === year && Array.isArray(data.days) && data.days.every((day) =>
+        typeof day.date === 'string' && typeof day.isOffDay === 'boolean'
+    );
+}
+
+async function getChinaHolidayCalendar(year) {
+    const cachePath = path.join(holidayCacheDirectory, `${year}.json`);
+    let cached;
+    try {
+        cached = JSON.parse(await fs.promises.readFile(cachePath, 'utf8'));
+    } catch (error) {
+        if (error.code !== 'ENOENT') throw new Error(`读取 ${year} 年节假日缓存失败: ${error.message}`);
+    }
+
+    if (cached && isChinaHolidayCalendar(cached.data, year) && Date.now() - cached.fetchedAt < CHINA_HOLIDAY_CACHE_TTL_MS) {
+        return cached.data;
+    }
+
+    try {
+        const response = await fetch(`${CHINA_HOLIDAY_DATA_URL}/${year}.json`);
+        if (!response.ok) throw new Error(`数据源返回 HTTP ${response.status}`);
+        const data = await response.json();
+        if (!isChinaHolidayCalendar(data, year)) throw new Error('数据格式无效');
+        await fs.promises.mkdir(holidayCacheDirectory, { recursive: true });
+        const temporaryPath = `${cachePath}.${process.pid}.tmp`;
+        await fs.promises.writeFile(temporaryPath, JSON.stringify({ fetchedAt: Date.now(), data }), 'utf8');
+        await fs.promises.rename(temporaryPath, cachePath);
+        return data;
+    } catch (error) {
+        if (cached && isChinaHolidayCalendar(cached.data, year)) return cached.data;
+        throw new Error(`获取 ${year} 年中国大陆节假日数据失败: ${error.message}`);
+    }
+}
+
+async function chinaWorkingDayDates(startDate, endDate) {
+    const nextLocalDate = (date) => toDateTime(
+        new Date(parseEventDateTime(`${date} 00:00:00`).getTime() + 24 * 60 * 60 * 1000)
+    ).slice(0, 10);
+    const years = new Set();
+    for (let current = startDate; current <= endDate; current = nextLocalDate(current)) {
+        years.add(Number(current.slice(0, 4)));
+    }
+    const calendars = await Promise.all([...years].map(getChinaHolidayCalendar));
+    const holidayOverrides = new Map(calendars.flatMap((calendar) => calendar.days.map((day) => [day.date, day.isOffDay])));
+    const dates = [];
+
+    for (let current = startDate; current <= endDate; current = nextLocalDate(current)) {
+        const override = holidayOverrides.get(current);
+        const weekday = parseEventDateTime(`${current} 00:00:00`).getDay();
+        if (override === false || (override === undefined && weekday >= 1 && weekday <= 5)) dates.push(current);
+    }
+    return dates;
+}
+
 function lunarDateText(date) {
     try {
         const parts = new Intl.DateTimeFormat('zh-CN-u-ca-chinese', { month: 'long', day: 'numeric' }).formatToParts(date);
@@ -138,6 +197,19 @@ function lunarDateText(date) {
     } catch (_) {
         return '';
     }
+}
+
+function solarTermText(date) {
+    const localDate = toDateTime(date).slice(0, 10).split('-').map(Number);
+    return Solar.fromYmd(...localDate).getLunar().getJieQi();
+}
+
+async function chinaPublicHolidayNames(date) {
+    const dateKey = toDatePart(toDateTime(date));
+    const calendar = await getChinaHolidayCalendar(Number(dateKey.slice(0, 4)));
+    return calendar.days
+        .filter((day) => day.date === dateKey && day.isOffDay)
+        .map((day) => day.name);
 }
 
 function nextDate(value) {
@@ -184,13 +256,17 @@ async function migrate() {
         repeat_days TEXT,
         trip_id TEXT,
         person TEXT,
-        cleanup_at INTEGER
+        trip_departure_at TEXT,
+        trip_return_at TEXT,
+        cleanup_at INTEGER,
+        recurrence_end_date TEXT,
+        tomorrow_reminder INTEGER NOT NULL DEFAULT 0
     )`);
 
     const columns = await all('PRAGMA table_info(events)');
     const names = new Set(columns.map((column) => column.name));
     for (const [name, definition] of Object.entries({
-        trip_id: 'TEXT', person: 'TEXT', cleanup_at: 'INTEGER'
+        trip_id: 'TEXT', person: 'TEXT', trip_departure_at: 'TEXT', trip_return_at: 'TEXT', cleanup_at: 'INTEGER', recurrence_end_date: 'TEXT', tomorrow_reminder: 'INTEGER NOT NULL DEFAULT 0'
     })) {
         if (!names.has(name)) await run(`ALTER TABLE events ADD COLUMN ${name} ${definition}`);
     }
@@ -203,60 +279,93 @@ async function cleanupExpiredTrips() {
     if (result.changes) console.log(`已自动删除 ${result.changes} 条已过期事件`);
 }
 
-function calendarEvent(row) {
+async function calendarEvent(row) {
     const event = {
         id: row.id,
         title: row.title,
         allDay: row.is_all_day === 1,
         backgroundColor: row.color,
-        borderColor: row.color
+        borderColor: row.color,
+        tomorrowReminder: row.tomorrow_reminder === 1,
+        eventType: row.event_type
     };
+
+    if (row.person) event.person = row.person;
+    if (row.trip_id) event.tripId = row.trip_id;
+    if (row.trip_departure_at) event.tripDepartureAt = row.trip_departure_at;
+    if (row.trip_return_at) event.tripReturnAt = row.trip_return_at;
 
     if (row.event_type === 'single' || row.event_type === 'trip') {
         event.start = `${row.start_time.replace(' ', 'T')}${EVENT_TIME_ZONE_OFFSET}`;
         event.end = `${row.end_time.replace(' ', 'T')}${EVENT_TIME_ZONE_OFFSET}`;
-        if (row.event_type === 'trip') event.allDay = true;
-        return event;
+        return [event];
     }
 
     const start = parseEventDateTime(row.start_time);
-    const end = parseEventDateTime(row.end_time);
     const formatTime = (date) => toDateTime(date).slice(11);
+    const recurrenceEndDate = row.recurrence_end_date || toDatePart(row.end_time);
+    if (row.repeat_type === 'working_days') {
+        const startTime = formatTime(start);
+        const dates = await chinaWorkingDayDates(toDatePart(row.start_time), recurrenceEndDate);
+        return dates.map((date) => ({
+            ...event,
+            start: `${date}T${startTime}${EVENT_TIME_ZONE_OFFSET}`,
+            end: `${toDateTime(new Date(parseEventDateTime(`${date} ${startTime}`).getTime() + 30 * 60 * 1000)).replace(' ', 'T')}${EVENT_TIME_ZONE_OFFSET}`
+        }));
+    }
+
     event.startTime = formatTime(start);
-    event.endTime = formatTime(end);
+    event.endTime = formatTime(new Date(start.getTime() + 30 * 60 * 1000));
     event.startRecur = toDatePart(row.start_time);
-    event.endRecur = nextDate(row.end_time);
+    event.endRecur = nextDate(`${recurrenceEndDate} 00:00:00`);
     event.daysOfWeek = row.repeat_type === 'daily' ? [0, 1, 2, 3, 4, 5, 6] : parseRepeatDays(row.repeat_days) || [];
-    return event;
+    return [event];
 }
 
 function adminEvent(row) {
-    return { ...row, is_all_day: Boolean(row.is_all_day), repeat_days: row.repeat_days ? parseRepeatDays(row.repeat_days) : null };
+    return {
+        ...row,
+        is_all_day: Boolean(row.is_all_day),
+        repeat_days: row.repeat_days ? parseRepeatDays(row.repeat_days) : null,
+        trip_departure_at: row.trip_departure_at || null,
+        trip_return_at: row.trip_return_at || null
+    };
 }
 
 function validateStandardEvent(body) {
-    const { title, event_type, start_time, end_time, color, repeat_type, repeat_days } = body;
+    const { title, event_type, start_time, recurrence_end_date, color, repeat_type, repeat_days, tomorrow_reminder } = body;
     const normalizedTitle = typeof title === 'string' ? title.trim() : '';
     if (!normalizedTitle || normalizedTitle.length > 200) return { error: '标题不能为空，且不能超过 200 个字符' };
     if (!EVENT_TYPES.has(event_type) || event_type === 'trip') return { error: '请使用专用出差接口创建出差' };
-    if (!isValidDateTime(start_time) || !isValidDateTime(end_time)) return { error: '时间格式必须为 YYYY-MM-DD HH:mm:ss' };
-    if (parseEventDateTime(start_time) >= parseEventDateTime(end_time)) return { error: '结束时间必须晚于开始时间' };
+    if (tomorrow_reminder !== undefined && typeof tomorrow_reminder !== 'boolean') return { error: '明日提醒标识无效' };
+    if (!isValidDateTime(start_time)) return { error: '开始时间格式必须为 YYYY-MM-DD HH:mm:ss' };
+    const finalEndTime = toDateTime(new Date(parseEventDateTime(start_time).getTime() + 30 * 60 * 1000));
+    if (!isValidDateTime(finalEndTime)) return { error: '结束时间格式必须为 YYYY-MM-DD HH:mm:ss' };
+    if (parseEventDateTime(start_time) >= parseEventDateTime(finalEndTime)) return { error: '结束时间必须晚于开始时间' };
     if (color !== undefined && !COLOR_PATTERN.test(color)) return { error: '颜色格式必须为 #RRGGBB' };
 
     if (event_type === 'recurring') {
-        if (!REPEAT_TYPES.has(repeat_type)) return { error: '周期事件必须设置每天或每周重复' };
+        if (!REPEAT_TYPES.has(repeat_type)) return { error: '周期事件必须设置每天、每周或中国大陆工作日重复' };
+        if (!isValidDate(recurrence_end_date) || recurrence_end_date < toDatePart(start_time)) return { error: '重复结束日期必须不早于开始日期' };
         if (repeat_type === 'weekly' && (!Array.isArray(repeat_days) || repeat_days.length === 0 || repeat_days.some((day) => !Number.isInteger(day) || day < 0 || day > 6))) {
             return { error: '每周重复必须设置至少一个有效的星期' };
         }
     }
-    return { value: { normalizedTitle } };
+    return {
+        value: {
+            normalizedTitle,
+            finalEndTime,
+            recurrenceEndDate: event_type === 'recurring' ? recurrence_end_date : null,
+            tomorrowReminder: tomorrow_reminder === true
+        }
+    };
 }
 
 app.get('/api/events', async (req, res) => {
     try {
         await cleanupExpiredTrips();
         const rows = await all('SELECT * FROM events WHERE cleanup_at IS NULL OR cleanup_at > ? ORDER BY start_time', [Date.now()]);
-        res.json(rows.map(calendarEvent));
+        res.json((await Promise.all(rows.map(calendarEvent))).flat());
     } catch (err) {
         res.status(500).json({ error: '读取事件失败' });
     }
@@ -275,12 +384,12 @@ app.get('/api/admin/events', async (req, res) => {
 app.post('/api/events', async (req, res) => {
     const validated = validateStandardEvent(req.body);
     if (validated.error) return res.status(400).json({ error: validated.error });
-    const { title, event_type, start_time, end_time, is_all_day, color, repeat_type, repeat_days } = req.body;
+    const { title, event_type, start_time, is_all_day, color, repeat_type, repeat_days } = req.body;
     const finalRepeatType = event_type === 'recurring' ? repeat_type : 'none';
     const finalRepeatDays = event_type === 'recurring' && repeat_type === 'weekly' ? JSON.stringify([...new Set(repeat_days)]) : null;
     try {
-        const result = await run(`INSERT INTO events (title, event_type, start_time, end_time, is_all_day, color, repeat_type, repeat_days)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, [title.trim(), event_type, start_time, end_time, is_all_day ? 1 : 0, color || '#3b82f6', finalRepeatType, finalRepeatDays]);
+        const result = await run(`INSERT INTO events (title, event_type, start_time, end_time, is_all_day, color, repeat_type, repeat_days, recurrence_end_date, tomorrow_reminder)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [validated.value.normalizedTitle, event_type, start_time, validated.value.finalEndTime, is_all_day ? 1 : 0, color || '#3b82f6', finalRepeatType, finalRepeatDays, validated.value.recurrenceEndDate, validated.value.tomorrowReminder ? 1 : 0]);
         res.status(201).json({ message: '事件添加成功', id: result.id });
         requestEinkRender('日程新增');
     } catch (err) {
@@ -289,37 +398,36 @@ app.post('/api/events', async (req, res) => {
 });
 
 app.post('/api/trips', async (req, res) => {
-    const { person, location, trip_start_date, trip_end_date, leave_time, return_time } = req.body;
+    const { person, location, departure_date, departure_time, return_date, return_time } = req.body;
     const normalizedLocation = typeof location === 'string' ? location.trim() : '';
     if (!TRIP_PEOPLE[person]) return res.status(400).json({ error: '出差人员只能选择爸爸或妈妈' });
     if (!normalizedLocation || normalizedLocation.length > 100) return res.status(400).json({ error: '请填写不超过 100 个字符的出差地点' });
-    if (!isValidDate(trip_start_date) || !isValidDate(trip_end_date) || trip_start_date > trip_end_date) return res.status(400).json({ error: '出差日期无效' });
-    if (!isValidTime(leave_time) || !isValidTime(return_time)) return res.status(400).json({ error: '请选择出发和返回时间' });
+    if (!isValidDate(departure_date) || !isValidDate(return_date)) return res.status(400).json({ error: '出发和回家日期无效' });
+    if (!isValidTime(departure_time) || !isValidTime(return_time)) return res.status(400).json({ error: '请选择出发和回家时间' });
 
-    const personInfo = TRIP_PEOPLE[person];
+    const departureAt = `${departure_date} ${departure_time}:00`;
+    const returnAt = `${return_date} ${return_time}:00`;
+    if (!isValidDateTime(departureAt) || !isValidDateTime(returnAt) || parseEventDateTime(departureAt) >= parseEventDateTime(returnAt)) {
+        return res.status(400).json({ error: '回家时间必须晚于出发时间' });
+    }
+
     const tripId = crypto.randomUUID();
-    const leaveStart = parseEventDateTime(`${trip_start_date} ${leave_time}:00`);
-    const returnStart = parseEventDateTime(`${trip_end_date} ${return_time}:00`);
-    const leaveEnd = new Date(leaveStart.getTime() + 2 * 60 * 60 * 1000);
-    const returnEnd = new Date(returnStart.getTime() + 2 * 60 * 60 * 1000);
-    const cleanupAt = returnEnd.getTime() + 3 * 60 * 60 * 1000;
-    const rows = [
-        [`✈ ${personInfo.label}·${normalizedLocation}出差`, 'trip', `${trip_start_date} 00:00:00`, `${nextDate(`${trip_end_date} 00:00:00`)} 00:00:00`, 1],
-        [`✈ ${personInfo.label}出发·${normalizedLocation}`, 'single', toDateTime(leaveStart), toDateTime(leaveEnd), 0],
-        [`✈ ${personInfo.label}返回·${normalizedLocation}`, 'single', toDateTime(returnStart), toDateTime(returnEnd), 0]
-    ];
+    const cleanupAt = parseEventDateTime(returnAt).getTime() + 60 * 60 * 1000;
+    const title = `${TRIP_PEOPLE[person].label}出差${normalizedLocation}`;
+
     try {
-        await run('BEGIN IMMEDIATE');
-        for (const row of rows) {
-            await run(`INSERT INTO events (title, event_type, start_time, end_time, is_all_day, color, repeat_type, trip_id, person, cleanup_at)
-                VALUES (?, ?, ?, ?, ?, ?, 'none', ?, ?, ?)`, [...row, personInfo.color, tripId, person, cleanupAt]);
-        }
-        await run('COMMIT');
-        res.status(201).json({ message: '出差行程已添加', trip_id: tripId, cleanup_at: cleanupAt });
+        const result = await run(`INSERT INTO events (
+            title, event_type, start_time, end_time, is_all_day, color, repeat_type, repeat_days,
+            trip_id, person, trip_departure_at, trip_return_at, cleanup_at, tomorrow_reminder
+        ) VALUES (?, 'trip', ?, ?, 0, ?, 'none', NULL, ?, ?, ?, ?, ?, 1)`, [
+            title, departureAt, returnAt, TRIP_PEOPLE[person].color, tripId, person,
+            departureAt, returnAt, cleanupAt
+        ]);
+        res.status(201).json({ message: '出差添加成功', trip_id: tripId, id: result.id });
         requestEinkRender('出差新增');
     } catch (err) {
-        try { await run('ROLLBACK'); } catch (_) { /* no open transaction */ }
-        res.status(500).json({ error: '保存出差行程失败，未创建任何事件' });
+        console.error('保存出差失败:', err.message);
+        res.status(500).json({ error: '保存出差失败' });
     }
 });
 
@@ -347,9 +455,18 @@ app.get('/api/weather', async (req, res) => {
 });
 
 // Supplies the same lunar-calendar value used by the browser dashboard to the Pillow renderer.
-app.get('/api/dashboard/context', (req, res) => {
+app.get('/api/dashboard/context', async (req, res) => {
     const now = new Date();
-    res.json({ local_time: toDateTime(now), lunar: lunarDateText(now) });
+    try {
+        res.json({
+            local_time: toDateTime(now),
+            lunar: lunarDateText(now),
+            solar_term: solarTermText(now),
+            public_holidays: await chinaPublicHolidayNames(now)
+        });
+    } catch (err) {
+        res.status(503).json({ error: '读取当日节假日信息失败' });
+    }
 });
 
 module.exports = {
