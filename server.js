@@ -260,23 +260,37 @@ async function migrate() {
         trip_return_at TEXT,
         cleanup_at INTEGER,
         recurrence_end_date TEXT,
-        tomorrow_reminder INTEGER NOT NULL DEFAULT 0
+        tomorrow_reminder INTEGER NOT NULL DEFAULT 0,
+        archived INTEGER NOT NULL DEFAULT 0,
+        archived_at TEXT
     )`);
 
     const columns = await all('PRAGMA table_info(events)');
     const names = new Set(columns.map((column) => column.name));
     for (const [name, definition] of Object.entries({
-        trip_id: 'TEXT', person: 'TEXT', trip_departure_at: 'TEXT', trip_return_at: 'TEXT', cleanup_at: 'INTEGER', recurrence_end_date: 'TEXT', tomorrow_reminder: 'INTEGER NOT NULL DEFAULT 0'
+        trip_id: 'TEXT', person: 'TEXT', trip_departure_at: 'TEXT', trip_return_at: 'TEXT', cleanup_at: 'INTEGER', recurrence_end_date: 'TEXT', tomorrow_reminder: 'INTEGER NOT NULL DEFAULT 0', archived: 'INTEGER NOT NULL DEFAULT 0', archived_at: 'TEXT'
     })) {
         if (!names.has(name)) await run(`ALTER TABLE events ADD COLUMN ${name} ${definition}`);
     }
     await run('CREATE INDEX IF NOT EXISTS idx_events_cleanup_at ON events(cleanup_at)');
     await run('CREATE INDEX IF NOT EXISTS idx_events_trip_id ON events(trip_id)');
+    await run('CREATE INDEX IF NOT EXISTS idx_events_archived ON events(archived)');
 }
 
-async function cleanupExpiredTrips() {
-    const result = await run('DELETE FROM events WHERE cleanup_at IS NOT NULL AND cleanup_at <= ?', [Date.now()]);
-    if (result.changes) console.log(`已自动删除 ${result.changes} 条已过期事件`);
+async function archiveExpiredEvents() {
+    const now = new Date();
+    const nowDate = toDatePart(toDateTime(now));
+    const nowDateTime = toDateTime(now);
+    const result = await run(`
+        UPDATE events
+        SET archived = 1, archived_at = ?
+        WHERE archived = 0 AND (
+            (event_type = 'trip' AND trip_return_at IS NOT NULL AND trip_return_at <= ?)
+            OR (event_type = 'single' AND end_time <= ?)
+            OR (event_type = 'recurring' AND recurrence_end_date IS NOT NULL AND recurrence_end_date < ?)
+        )
+    `, [nowDateTime, nowDateTime, nowDateTime, nowDate]);
+    if (result.changes) console.log(`已归档 ${result.changes} 条已结束事件`);
 }
 
 async function calendarEvent(row) {
@@ -363,8 +377,8 @@ function validateStandardEvent(body) {
 
 app.get('/api/events', async (req, res) => {
     try {
-        await cleanupExpiredTrips();
-        const rows = await all('SELECT * FROM events WHERE cleanup_at IS NULL OR cleanup_at > ? ORDER BY start_time', [Date.now()]);
+        await archiveExpiredEvents();
+        const rows = await all('SELECT * FROM events WHERE archived = 0 ORDER BY start_time');
         res.json((await Promise.all(rows.map(calendarEvent))).flat());
     } catch (err) {
         res.status(500).json({ error: '读取事件失败' });
@@ -373,8 +387,8 @@ app.get('/api/events', async (req, res) => {
 
 app.get('/api/admin/events', async (req, res) => {
     try {
-        await cleanupExpiredTrips();
-        const rows = await all('SELECT * FROM events WHERE cleanup_at IS NULL OR cleanup_at > ? ORDER BY start_time', [Date.now()]);
+        await archiveExpiredEvents();
+        const rows = await all('SELECT * FROM events WHERE archived = 0 ORDER BY start_time');
         res.json(rows.map(adminEvent));
     } catch (err) {
         res.status(500).json({ error: '读取事件失败' });
@@ -428,6 +442,23 @@ app.post('/api/trips', async (req, res) => {
     } catch (err) {
         console.error('保存出差失败:', err.message);
         res.status(500).json({ error: '保存出差失败' });
+    }
+});
+
+app.post('/api/events/:id/archive', async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isSafeInteger(id) || id < 1) return res.status(400).json({ error: '无效的事件 ID' });
+    try {
+        const row = await get('SELECT id, trip_id FROM events WHERE id = ?', [id]);
+        if (!row) return res.status(404).json({ error: '事件不存在' });
+        const updated = row.trip_id
+            ? await run('UPDATE events SET archived = 1, archived_at = ? WHERE trip_id = ? AND archived = 0', [toDateTime(new Date()), row.trip_id])
+            : await run('UPDATE events SET archived = 1, archived_at = ? WHERE id = ? AND archived = 0', [toDateTime(new Date()), id]);
+        if (!updated.changes) return res.status(200).json({ message: '该事件已归档', archived: 0 });
+        res.json({ message: row.trip_id ? '整趟出差已归档' : '事件已归档', archived: updated.changes });
+        requestEinkRender('日程归档');
+    } catch (err) {
+        res.status(500).json({ error: '归档事件失败' });
     }
 });
 
@@ -487,7 +518,7 @@ app.get('/health', async (req, res) => {
 
 async function start() {
     await migrate();
-    await cleanupExpiredTrips();
+    await archiveExpiredEvents();
     const server = app.listen(port, () => {
         console.log(`服务器已启动，监听端口 ${port}`);
         requestEinkRender('服务启动');
@@ -502,6 +533,6 @@ start().catch((err) => {
     process.exit(1);
 });
 
-setInterval(() => cleanupExpiredTrips().catch((err) => console.error('自动清理出差事件失败:', err.message)), 60 * 1000).unref();
+setInterval(() => archiveExpiredEvents().catch((err) => console.error('自动归档已结束事件失败:', err.message)), 60 * 1000).unref();
 // 天气、时钟和跨天日期需要刷新；数据写入时会额外立即刷新。
 setInterval(() => requestEinkRender('定时刷新'), 15 * 60 * 1000).unref();

@@ -65,26 +65,26 @@
     </el-form>
 
     <el-divider>当前活动列表</el-divider>
-    <div class="table-scroll">
-      <el-table :data="eventList" row-key="id" class="event-table">
-        <el-table-column label="活动名称" min-width="220">
-          <template #default="{ row }">
-            <div class="event-name">{{ row.event_type === 'trip' ? tripSummary(row) : (row.title || '未命名活动') }}</div>
-          </template>
-        </el-table-column>
-        <el-table-column label="开始日期" min-width="120">
-          <template #default="{ row }">{{ row.event_type === 'trip' ? formatDate(row.trip_departure_at || row.start_time) : formatDate(row.start_time) }}</template>
-        </el-table-column>
-        <el-table-column label="结束日期" min-width="120">
-          <template #default="{ row }">{{ row.event_type === 'trip' ? formatDate(row.trip_return_at || row.end_time) : (row.event_type === 'recurring' ? row.recurrence_end_date : formatDate(row.end_time)) }}</template>
-        </el-table-column>
-        <el-table-column label="操作" width="100" fixed="right">
-          <template #default="{ row }">
+    <div class="event-list" v-if="eventList.length">
+      <div v-for="row in eventList" :key="row.id" class="event-card">
+        <div class="event-head">
+          <div class="event-name">{{ row.event_type === 'trip' ? tripSummary(row) : (row.title || '未命名活动') }}</div>
+          <div class="event-actions">
+            <el-button type="warning" size="small" @click="archiveEvent(row.id)">归档</el-button>
             <el-button type="danger" size="small" @click="deleteEvent(row.id)">删除</el-button>
-          </template>
-        </el-table-column>
-      </el-table>
+          </div>
+        </div>
+        <div class="event-date-row">
+          <span class="event-date-label">开始：</span>
+          <span>{{ row.event_type === 'trip' ? formatDate(row.trip_departure_at || row.start_time) : formatDate(row.start_time) }}</span>
+        </div>
+        <div class="event-date-row">
+          <span class="event-date-label">结束：</span>
+          <span>{{ row.event_type === 'trip' ? formatDate(row.trip_return_at || row.end_time) : (row.event_type === 'recurring' ? row.recurrence_end_date : formatDate(row.end_time)) }}</span>
+        </div>
+      </div>
     </div>
+    <div v-else class="empty-list">暂无活动</div>
   </main>
 </template>
 
@@ -166,6 +166,15 @@ const submitEvent = async (tomorrowReminder) => {
   } finally { saving.value = false; }
 };
 
+const archiveEvent = async (id) => {
+  try {
+    await ElMessageBox.confirm('确认归档？', '确认归档', { type: 'warning' });
+    await axios.post(`/api/events/${id}/archive`);
+    ElMessage.success('归档成功');
+    await fetchEvents();
+  } catch (error) { if (error !== 'cancel' && error !== 'close') ElMessage.error('归档失败'); }
+};
+
 const deleteEvent = async (id) => {
   try {
     await ElMessageBox.confirm('确认删除？', '确认删除', { type: 'warning' });
@@ -235,8 +244,51 @@ h1 { text-align: center; margin-bottom: 12px; font-size: 22px; }
   :deep(.el-textarea__inner),
   :deep(.el-select__selected-item) { font-size: 16px; }
 }
-.table-scroll { overflow-x: auto; max-width: 100%; }
-.event-table { width: 100%; min-width: 620px; table-layout: auto; }
-.event-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.el-table th, .el-table td { word-break: break-word; }
+.event-list { display: flex; flex-direction: column; gap: 10px; }
+.event-card {
+  background: #fff;
+  border: 1px solid var(--el-border-color-light, #e4e7ed);
+  border-radius: 10px;
+  padding: 10px 12px;
+  box-sizing: border-box;
+}
+.event-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.event-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.event-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 15px;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.event-date-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--el-text-color-regular, #606266);
+}
+.event-date-label { color: var(--el-text-color-secondary, #909399); }
+.empty-list {
+  padding: 18px 12px;
+  text-align: center;
+  color: var(--el-text-color-secondary, #909399);
+  border: 1px dashed var(--el-border-color-light, #e4e7ed);
+  border-radius: 10px;
+  background: #fafafa;
+}
 </style>
