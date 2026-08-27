@@ -309,8 +309,8 @@ def load_status_icon(filename, size):
 
 def draw_trip_presence_icons(image, now, events):
     overlay = Image.new("RGBA", image.size, (0, 0, 0, 0))
-    icon_size = 29
-    status_size = 29
+    icon_size = 32
+    status_size = 32
     x = 320
     y = 109
     for person, is_male in (("father", True), ("mother", False)):
@@ -334,7 +334,12 @@ def draw_header(draw, now, lunar, weather, solar_term="", public_holidays=None):
     weekday = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"][now.weekday()]
     date = f"{now.year}年{now.month}月{now.day}日"
     lunar_display = lunar[2:] if lunar.startswith("农历") else lunar
-    calendar_details = "  ".join(part for part in [solar_term, *(public_holidays or [])] if part)
+    calendar_parts = []
+    if solar_term:
+        calendar_parts.append(solar_term)
+    if public_holidays:
+        calendar_parts.extend(public_holidays)
+    calendar_details = " | ".join(calendar_parts) if calendar_parts else ""
     condition = clean_condition(weather)
     weekday_size, date_size, detail_size = 35, 36, 27
     weekday_x = 20
@@ -344,16 +349,21 @@ def draw_header(draw, now, lunar, weather, solar_term="", public_holidays=None):
     date_right = date_x + draw.textlength(date, font=f(date_size))
     second_separator_x = date_right + 5
     lunar_x = second_separator_x + 15
-    lunar_right = lunar_x + draw.textlength(lunar_display, font=f(detail_size))
+    lunar_font = f(date_size)
+    lunar_right = lunar_x + draw.textlength(lunar_display, font=lunar_font)
     calendar_details_x = lunar_right + 15
 
     text(draw, (weekday_x, 8), weekday, weekday_size)
     text(draw, (first_separator_x, 14), "|", detail_size, fill=90)
     text(draw, (date_x, 8), date, date_size)
     text(draw, (second_separator_x, 14), "|", detail_size, fill=90)
-    text(draw, (lunar_x, 14), lunar_display, detail_size, fill=55)
     if calendar_details:
-        text(draw, (calendar_details_x, 8), ellipsis(draw, calendar_details, 782 - calendar_details_x, f(date_size)), date_size, fill=55)
+        display_parts = [lunar_display]
+        display_parts.append(calendar_details)
+        header_text = " | ".join(display_parts)
+        text(draw, (lunar_x, 8), ellipsis(draw, header_text, 782 - lunar_x, lunar_font), date_size, fill=0)
+    else:
+        text(draw, (lunar_x, 8), lunar_display, date_size, fill=0)
     draw_weather_icon(draw, 20, 58, condition, 24, weather.get("icon_code"))
     weather_value = f"今天 {condition} {weather.get('temperature', '--')}°  最高 {weather.get('high', '--')}°  最低 {weather.get('low', '--')}°  |  降雨概率 {weather.get('rain_probability', '--')}%  |  空气质量 {weather.get('air_quality', '--')}"
     weather_size = detail_size

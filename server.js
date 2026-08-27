@@ -32,6 +32,8 @@ const { getWeatherData, normalizeWeatherPayload } = require('./weather');
 const app = express();
 const port = Number(process.env.PORT) || 8080;
 const dbPath = process.env.DB_PATH || path.join(__dirname, 'data', 'database.sqlite');
+const ADMIN_USERNAME = process.env.ADMIN_USERNAME || 'admin';
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'change-me';
 const holidayCacheDirectory = path.join(__dirname, 'data', 'holiday-cache');
 const CHINA_HOLIDAY_DATA_URL = 'https://raw.githubusercontent.com/NateScarlet/holiday-cn/master';
 const CHINA_HOLIDAY_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
@@ -90,6 +92,38 @@ function requestEinkRender(reason) {
 }
 
 app.use(express.json({ limit: '32kb' }));
+
+function requireAdminAuth(req, res, next) {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Basic ')) {
+        res.set('WWW-Authenticate', 'Basic realm="Admin"');
+        return res.status(401).json({ error: '需要管理员认证' });
+    }
+
+    const encoded = authHeader.slice('Basic '.length);
+    let decoded;
+    try {
+        decoded = Buffer.from(encoded, 'base64').toString('utf8');
+    } catch {
+        res.set('WWW-Authenticate', 'Basic realm="Admin"');
+        return res.status(401).json({ error: '认证头格式无效' });
+    }
+
+    const separator = decoded.indexOf(':');
+    if (separator === -1) {
+        res.set('WWW-Authenticate', 'Basic realm="Admin"');
+        return res.status(401).json({ error: '认证信息不完整' });
+    }
+
+    const username = decoded.slice(0, separator);
+    const password = decoded.slice(separator + 1);
+    if (username !== ADMIN_USERNAME || password !== ADMIN_PASSWORD) {
+        res.set('WWW-Authenticate', 'Basic realm="Admin"');
+        return res.status(401).json({ error: '管理员用户名或密码错误' });
+    }
+
+    next();
+}
 
 function run(sql, params = []) {
     return new Promise((resolve, reject) => db.run(sql, params, function onRun(err) {
@@ -375,6 +409,33 @@ function validateStandardEvent(body) {
     };
 }
 
+function validateTripEventBody(body) {
+    const { person, location, departure_date, departure_time, return_date, return_time, tomorrow_reminder } = body;
+    const normalizedLocation = typeof location === 'string' ? location.trim() : '';
+    if (!TRIP_PEOPLE[person]) return { error: '出差人员只能选择爸爸或妈妈' };
+    if (tomorrow_reminder !== undefined && typeof tomorrow_reminder !== 'boolean') return { error: '明日提醒标识无效' };
+    if (!normalizedLocation || normalizedLocation.length > 100) return { error: '请填写不超过 100 个字符的出差地点' };
+    if (!isValidDate(departure_date) || !isValidDate(return_date)) return { error: '出发和回家日期无效' };
+    if (!isValidTime(departure_time) || !isValidTime(return_time)) return { error: '请选择出发和回家时间' };
+
+    const departureAt = `${departure_date} ${departure_time}:00`;
+    const returnAt = `${return_date} ${return_time}:00`;
+    if (!isValidDateTime(departureAt) || !isValidDateTime(returnAt) || parseEventDateTime(departureAt) >= parseEventDateTime(returnAt)) {
+        return { error: '回家时间必须晚于出发时间' };
+    }
+
+    return {
+        value: {
+            person,
+            normalizedLocation,
+            departureAt,
+            returnAt,
+            color: TRIP_PEOPLE[person].color,
+            tomorrowReminder: tomorrow_reminder === true
+        }
+    };
+}
+
 app.get('/api/events', async (req, res) => {
     try {
         await archiveExpiredEvents();
@@ -395,7 +456,7 @@ app.get('/api/admin/events', async (req, res) => {
     }
 });
 
-app.post('/api/events', async (req, res) => {
+app.post('/api/events', requireAdminAuth, async (req, res) => {
     const validated = validateStandardEvent(req.body);
     if (validated.error) return res.status(400).json({ error: validated.error });
     const { title, event_type, start_time, is_all_day, color, repeat_type, repeat_days } = req.body;
@@ -411,20 +472,43 @@ app.post('/api/events', async (req, res) => {
     }
 });
 
-app.post('/api/trips', async (req, res) => {
-    const { person, location, departure_date, departure_time, return_date, return_time } = req.body;
-    const normalizedLocation = typeof location === 'string' ? location.trim() : '';
-    if (!TRIP_PEOPLE[person]) return res.status(400).json({ error: '出差人员只能选择爸爸或妈妈' });
-    if (!normalizedLocation || normalizedLocation.length > 100) return res.status(400).json({ error: '请填写不超过 100 个字符的出差地点' });
-    if (!isValidDate(departure_date) || !isValidDate(return_date)) return res.status(400).json({ error: '出发和回家日期无效' });
-    if (!isValidTime(departure_time) || !isValidTime(return_time)) return res.status(400).json({ error: '请选择出发和回家时间' });
+app.put('/api/events/:id', requireAdminAuth, async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isSafeInteger(id) || id < 1) return res.status(400).json({ error: '无效的事件 ID' });
+    const existing = await get('SELECT id FROM events WHERE id = ? AND event_type != ?', [id, 'trip']);
+    if (!existing) return res.status(404).json({ error: '事件不存在' });
 
-    const departureAt = `${departure_date} ${departure_time}:00`;
-    const returnAt = `${return_date} ${return_time}:00`;
-    if (!isValidDateTime(departureAt) || !isValidDateTime(returnAt) || parseEventDateTime(departureAt) >= parseEventDateTime(returnAt)) {
-        return res.status(400).json({ error: '回家时间必须晚于出发时间' });
+    const validated = validateStandardEvent(req.body);
+    if (validated.error) return res.status(400).json({ error: validated.error });
+    const { title, event_type, start_time, is_all_day, color, repeat_type, repeat_days } = req.body;
+    const finalRepeatType = event_type === 'recurring' ? repeat_type : 'none';
+    const finalRepeatDays = event_type === 'recurring' && repeat_type === 'weekly' ? JSON.stringify([...new Set(repeat_days)]) : null;
+
+    try {
+        await run(`UPDATE events SET title = ?, event_type = ?, start_time = ?, end_time = ?, is_all_day = ?, color = ?, repeat_type = ?, repeat_days = ?, recurrence_end_date = ?, tomorrow_reminder = ? WHERE id = ?`, [
+            validated.value.normalizedTitle,
+            event_type,
+            start_time,
+            validated.value.finalEndTime,
+            is_all_day ? 1 : 0,
+            color || '#3b82f6',
+            finalRepeatType,
+            finalRepeatDays,
+            validated.value.recurrenceEndDate,
+            validated.value.tomorrowReminder ? 1 : 0,
+            id
+        ]);
+        res.json({ message: '事件更新成功' });
+        requestEinkRender('日程更新');
+    } catch (err) {
+        res.status(500).json({ error: '更新事件失败' });
     }
+});
 
+app.post('/api/trips', requireAdminAuth, async (req, res) => {
+    const validated = validateTripEventBody(req.body);
+    if (validated.error) return res.status(400).json({ error: validated.error });
+    const { person, normalizedLocation, departureAt, returnAt, color, tomorrowReminder } = validated.value;
     const tripId = crypto.randomUUID();
     const cleanupAt = parseEventDateTime(returnAt).getTime() + 60 * 60 * 1000;
     const title = `${TRIP_PEOPLE[person].label}出差${normalizedLocation}`;
@@ -433,9 +517,9 @@ app.post('/api/trips', async (req, res) => {
         const result = await run(`INSERT INTO events (
             title, event_type, start_time, end_time, is_all_day, color, repeat_type, repeat_days,
             trip_id, person, trip_departure_at, trip_return_at, cleanup_at, tomorrow_reminder
-        ) VALUES (?, 'trip', ?, ?, 0, ?, 'none', NULL, ?, ?, ?, ?, ?, 1)`, [
-            title, departureAt, returnAt, TRIP_PEOPLE[person].color, tripId, person,
-            departureAt, returnAt, cleanupAt
+        ) VALUES (?, 'trip', ?, ?, 0, ?, 'none', NULL, ?, ?, ?, ?, ?, ?)`, [
+            title, departureAt, returnAt, color, tripId, person,
+            departureAt, returnAt, cleanupAt, 1
         ]);
         res.status(201).json({ message: '出差添加成功', trip_id: tripId, id: result.id });
         requestEinkRender('出差新增');
@@ -445,7 +529,54 @@ app.post('/api/trips', async (req, res) => {
     }
 });
 
-app.post('/api/events/:id/archive', async (req, res) => {
+app.put('/api/trips/:id', requireAdminAuth, async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isSafeInteger(id) || id < 1) return res.status(400).json({ error: '无效的事件 ID' });
+
+    const current = await get('SELECT id, trip_id FROM events WHERE id = ? AND event_type = ?', [id, 'trip']);
+    if (!current) return res.status(404).json({ error: '出差事件不存在' });
+
+    const validated = validateTripEventBody(req.body);
+    if (validated.error) return res.status(400).json({ error: validated.error });
+    const { person, normalizedLocation, departureAt, returnAt, color, tomorrowReminder } = validated.value;
+    const tripId = current.trip_id || crypto.randomUUID();
+    const cleanupAt = parseEventDateTime(returnAt).getTime() + 60 * 60 * 1000;
+    const title = `${TRIP_PEOPLE[person].label}出差${normalizedLocation}`;
+
+    try {
+        await run(`UPDATE events SET
+            title = ?,
+            start_time = ?,
+            end_time = ?,
+            color = ?,
+            trip_id = ?,
+            person = ?,
+            trip_departure_at = ?,
+            trip_return_at = ?,
+            cleanup_at = ?,
+            tomorrow_reminder = ?
+            WHERE id = ?`, [
+            title,
+            departureAt,
+            returnAt,
+            color,
+            tripId,
+            person,
+            departureAt,
+            returnAt,
+            cleanupAt,
+            tomorrowReminder ? 1 : 0,
+            id
+        ]);
+        res.json({ message: '出差更新成功', trip_id: tripId });
+        requestEinkRender('出差更新');
+    } catch (err) {
+        console.error('更新出差失败:', err.message);
+        res.status(500).json({ error: '更新出差失败' });
+    }
+});
+
+app.post('/api/events/:id/archive', requireAdminAuth, async (req, res) => {
     const id = Number(req.params.id);
     if (!Number.isSafeInteger(id) || id < 1) return res.status(400).json({ error: '无效的事件 ID' });
     try {
@@ -462,7 +593,7 @@ app.post('/api/events/:id/archive', async (req, res) => {
     }
 });
 
-app.delete('/api/events/:id', async (req, res) => {
+app.delete('/api/events/:id', requireAdminAuth, async (req, res) => {
     const id = Number(req.params.id);
     if (!Number.isSafeInteger(id) || id < 1) return res.status(400).json({ error: '无效的事件 ID' });
     try {
@@ -504,8 +635,8 @@ module.exports = {
     normalizeWeatherPayload
 };
 
-app.use('/admin', express.static(path.join(__dirname, 'admin')));
-app.get('/admin', (req, res) => res.sendFile(path.join(__dirname, 'admin', 'index.html')));
+app.use('/admin', requireAdminAuth, express.static(path.join(__dirname, 'admin')));
+app.get('/admin', requireAdminAuth, (req, res) => res.sendFile(path.join(__dirname, 'admin', 'index.html')));
 
 app.get('/health', async (req, res) => {
     try {

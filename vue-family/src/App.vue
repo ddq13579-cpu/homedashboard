@@ -1,6 +1,7 @@
 <template>
   <main class="admin-page">
     <h1>管理后台</h1>
+    <el-alert title="此后台已启用密码保护。未登录时无法新增、修改或删除活动，请先输入用户名和密码登录后再操作。" type="info" :closable="false" class="login-hint" />
     <el-form :model="form" label-width="84px" @submit.prevent="submitEvent(false)">
       <el-form-item label="类型">
         <el-select v-model="form.event_type">
@@ -59,8 +60,15 @@
         </el-form-item>
       </template>
       <el-form-item>
-        <el-button type="primary" native-type="submit" :loading="saving">保存</el-button>
-        <el-button v-if="form.event_type !== 'trip'" :loading="saving" @click="submitEvent(true)">保存并在明日事件里提醒</el-button>
+        <template v-if="editingEventId !== null">
+          <el-button type="primary" :loading="saving" @click="submitEvent(false)">更改</el-button>
+          <el-button type="primary" plain :loading="saving" @click="submitEvent(true)">更改并在明日事件里提醒</el-button>
+          <el-button @click="cancelEdit">取消</el-button>
+        </template>
+        <template v-else>
+          <el-button type="primary" native-type="submit" :loading="saving">保存</el-button>
+          <el-button v-if="form.event_type !== 'trip'" :loading="saving" @click="submitEvent(true)">保存并在明日事件里提醒</el-button>
+        </template>
       </el-form-item>
     </el-form>
 
@@ -70,6 +78,7 @@
         <div class="event-head">
           <div class="event-name">{{ row.event_type === 'trip' ? tripSummary(row) : (row.title || '未命名活动') }}</div>
           <div class="event-actions">
+            <el-button type="primary" size="small" @click="editEvent(row)">修改</el-button>
             <el-button type="warning" size="small" @click="archiveEvent(row.id)">归档</el-button>
             <el-button type="danger" size="small" @click="deleteEvent(row.id)">删除</el-button>
           </div>
@@ -94,9 +103,35 @@ import axios from 'axios';
 import { ElMessage, ElMessageBox } from 'element-plus';
 
 const weekdays = [{ value: 1, label: '周一' }, { value: 2, label: '周二' }, { value: 3, label: '周三' }, { value: 4, label: '周四' }, { value: 5, label: '周五' }, { value: 6, label: '周六' }, { value: 0, label: '周日' }];
-const form = ref({ title: '', event_type: 'single', start_date: '', start_time: '', recurrence_end_date: '', is_all_day: false, repeat_type: 'weekly', repeat_days: [], person: 'father', location: '', departure_date: '', departure_time: '', return_date: '', return_time: '' });
+axios.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    if (error.response?.status === 401) {
+      ElMessage.warning('未登录或登录已失效，请重新输入用户名和密码后再操作。');
+    }
+    return Promise.reject(error);
+  }
+);
+const createBlankForm = () => ({
+  title: '',
+  event_type: 'single',
+  start_date: '',
+  start_time: '',
+  recurrence_end_date: '',
+  is_all_day: false,
+  repeat_type: 'weekly',
+  repeat_days: [],
+  person: 'father',
+  location: '',
+  departure_date: '',
+  departure_time: '',
+  return_date: '',
+  return_time: ''
+});
+const form = ref(createBlankForm());
 const eventList = ref([]);
 const saving = ref(false);
+const editingEventId = ref(null);
 let viewportMeta;
 let viewportContent;
 let viewportResetTimer;
@@ -106,6 +141,48 @@ const fetchEvents = async () => {
   catch { ElMessage.error('获取列表失败'); }
 };
 const toDateTime = (date, time) => `${date} ${time}:00`;
+
+const resetForm = () => {
+  form.value = createBlankForm();
+  editingEventId.value = null;
+};
+
+const getDateValue = (value) => value ? String(value).slice(0, 10) : '';
+const getTimeValue = (value) => value ? String(value).slice(11, 16) : '';
+
+const editEvent = (row) => {
+  editingEventId.value = row.id;
+  if (row.event_type === 'trip') {
+    form.value = {
+      ...createBlankForm(),
+      event_type: 'trip',
+      person: row.person || 'father',
+      location: String(row.title || '').replace(new RegExp(`^${(row.person === 'mother' ? '妈妈' : '爸爸')}出差`), '').trim() || '',
+      departure_date: getDateValue(row.trip_departure_at || row.start_time),
+      departure_time: getTimeValue(row.trip_departure_at || row.start_time),
+      return_date: getDateValue(row.trip_return_at || row.end_time),
+      return_time: getTimeValue(row.trip_return_at || row.end_time)
+    };
+    return;
+  }
+
+  const base = {
+    ...createBlankForm(),
+    title: row.title || '',
+    event_type: row.event_type || 'single',
+    start_date: getDateValue(row.start_time),
+    start_time: getTimeValue(row.start_time),
+    recurrence_end_date: row.recurrence_end_date || '',
+    is_all_day: Boolean(row.is_all_day),
+    repeat_type: row.repeat_type || 'weekly',
+    repeat_days: Array.isArray(row.repeat_days) ? row.repeat_days : []
+  };
+  form.value = base;
+};
+
+const cancelEdit = () => {
+  resetForm();
+};
 
 const formatDate = (dateTime) => {
   if (!dateTime) return '';
@@ -135,6 +212,38 @@ const toggleAllWeekdays = (checked) => {
 const submitEvent = async (tomorrowReminder) => {
   saving.value = true;
   try {
+    if (editingEventId.value) {
+      if (form.value.event_type === 'trip') {
+        await axios.put(`/api/trips/${editingEventId.value}`, {
+          person: form.value.person,
+          location: form.value.location,
+          departure_date: form.value.departure_date,
+          departure_time: form.value.departure_time,
+          return_date: form.value.return_date,
+          return_time: form.value.return_time,
+          tomorrow_reminder: tomorrowReminder
+        });
+      } else {
+        const payload = {
+          title: form.value.title,
+          event_type: form.value.event_type,
+          start_time: toDateTime(form.value.start_date, form.value.start_time),
+          is_all_day: form.value.is_all_day,
+          tomorrow_reminder: tomorrowReminder
+        };
+        if (form.value.event_type === 'recurring') {
+          payload.recurrence_end_date = form.value.recurrence_end_date;
+          payload.repeat_type = form.value.repeat_type;
+          payload.repeat_days = form.value.repeat_days;
+        }
+        await axios.put(`/api/events/${editingEventId.value}`, payload);
+      }
+      ElMessage.success('修改成功');
+      resetForm();
+      await fetchEvents();
+      return;
+    }
+
     if (form.value.event_type === 'trip') {
       await axios.post('/api/trips', {
         person: form.value.person,
@@ -162,7 +271,8 @@ const submitEvent = async (tomorrowReminder) => {
     ElMessage.success('保存成功');
     await fetchEvents();
   } catch (error) {
-    ElMessage.error(`保存失败：${error.response?.data?.error || error.message}`);
+    const message = error.response?.data?.error || error.message;
+    ElMessage.error(`操作失败：${message}`);
   } finally { saving.value = false; }
 };
 
@@ -231,6 +341,7 @@ watch(() => form.value.event_type, () => {
 .admin-page { max-width: 100%; width: 100%; margin: 0 auto; padding: 10px 8px 20px; overflow-y: auto; overflow-x: hidden; box-sizing: border-box; }
 h1 { text-align: center; margin-bottom: 12px; font-size: 22px; }
 .trip-note { margin: 0 0 10px 0; width: auto; }
+.login-hint { margin: 0 0 12px 0; }
 .picker-stack { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .compact-picker { flex: 1 1 126px; min-width: 110px; }
 .time-input { width: 102px; }
