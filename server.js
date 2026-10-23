@@ -42,7 +42,7 @@ const db = new sqlite3.Database(dbPath, (err) => {
 });
 
 const EVENT_TYPES = new Set(['single', 'recurring', 'trip']);
-const REPEAT_TYPES = new Set(['daily', 'weekly', 'working_days']);
+const REPEAT_TYPES = new Set(['daily', 'weekly', 'monthly', 'working_days']);
 const EVENT_TIME_ZONE = 'Asia/Shanghai';
 const EVENT_TIME_ZONE_OFFSET = '+08:00';
 const DATE_TIME_PATTERN = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}$/;
@@ -277,6 +277,15 @@ function parseRepeatDays(value) {
     }
 }
 
+function parseRepeatDates(value) {
+    try {
+        const dates = JSON.parse(value);
+        return Array.isArray(dates) && dates.every((date) => Number.isInteger(date) && date >= 1 && date <= 31) ? dates : null;
+    } catch {
+        return null;
+    }
+}
+
 async function migrate() {
     await run(`CREATE TABLE IF NOT EXISTS events (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -288,6 +297,7 @@ async function migrate() {
         color TEXT,
         repeat_type TEXT DEFAULT 'none',
         repeat_days TEXT,
+        repeat_dates TEXT,
         trip_id TEXT,
         person TEXT,
         trip_departure_at TEXT,
@@ -302,10 +312,14 @@ async function migrate() {
     const columns = await all('PRAGMA table_info(events)');
     const names = new Set(columns.map((column) => column.name));
     for (const [name, definition] of Object.entries({
-        trip_id: 'TEXT', person: 'TEXT', trip_departure_at: 'TEXT', trip_return_at: 'TEXT', cleanup_at: 'INTEGER', recurrence_end_date: 'TEXT', tomorrow_reminder: 'INTEGER NOT NULL DEFAULT 0', archived: 'INTEGER NOT NULL DEFAULT 0', archived_at: 'TEXT'
+        trip_id: 'TEXT', person: 'TEXT', trip_departure_at: 'TEXT', trip_return_at: 'TEXT', cleanup_at: 'INTEGER', recurrence_end_date: 'TEXT', repeat_dates: 'TEXT', tomorrow_reminder: 'INTEGER NOT NULL DEFAULT 0', archived: 'INTEGER NOT NULL DEFAULT 0', archived_at: 'TEXT'
     })) {
         if (!names.has(name)) await run(`ALTER TABLE events ADD COLUMN ${name} ${definition}`);
     }
+    await run(`UPDATE events
+        SET end_time = datetime(trip_return_at, '+1 hour')
+        WHERE event_type = 'trip' AND archived = 0 AND trip_return_at IS NOT NULL
+            AND end_time IN (trip_return_at, datetime(trip_return_at, '+30 minutes'))`);
     await run('CREATE INDEX IF NOT EXISTS idx_events_cleanup_at ON events(cleanup_at)');
     await run('CREATE INDEX IF NOT EXISTS idx_events_trip_id ON events(trip_id)');
     await run('CREATE INDEX IF NOT EXISTS idx_events_archived ON events(archived)');
@@ -319,11 +333,11 @@ async function archiveExpiredEvents() {
         UPDATE events
         SET archived = 1, archived_at = ?
         WHERE archived = 0 AND (
-            (event_type = 'trip' AND trip_return_at IS NOT NULL AND trip_return_at <= ?)
-            OR (event_type = 'single' AND end_time <= ?)
+            (event_type = 'trip' AND end_time <= ?)
+            OR (event_type = 'single' AND date(start_time) < ?)
             OR (event_type = 'recurring' AND recurrence_end_date IS NOT NULL AND recurrence_end_date < ?)
         )
-    `, [nowDateTime, nowDateTime, nowDateTime, nowDate]);
+    `, [nowDateTime, nowDateTime, nowDate, nowDate]);
     if (result.changes) console.log(`已归档 ${result.changes} 条已结束事件`);
 }
 
@@ -362,6 +376,35 @@ async function calendarEvent(row) {
         }));
     }
 
+    if (row.repeat_type === 'monthly') {
+        const selectedDates = [...new Set(parseRepeatDates(row.repeat_dates) || [])].sort((a, b) => a - b);
+        const startDate = toDatePart(row.start_time);
+        const startTime = formatTime(start);
+        const occurrences = [];
+        const monthCursor = new Date(`${startDate.slice(0, 7)}-01T00:00:00Z`);
+        const lastMonth = recurrenceEndDate.slice(0, 7);
+        while (monthCursor.toISOString().slice(0, 7) <= lastMonth) {
+            const year = monthCursor.getUTCFullYear();
+            const month = monthCursor.getUTCMonth() + 1;
+            const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+            const monthLabel = `${year}-${String(month).padStart(2, '0')}`;
+            for (const day of selectedDates) {
+                if (day > daysInMonth) continue;
+                const date = `${monthLabel}-${String(day).padStart(2, '0')}`;
+                if (date < startDate || date > recurrenceEndDate) continue;
+                const occurrenceStart = parseEventDateTime(`${date} ${startTime}`);
+                occurrences.push({
+                    ...event,
+                    id: `${row.id}-${date}`,
+                    start: `${date}T${startTime}${EVENT_TIME_ZONE_OFFSET}`,
+                    end: `${toDateTime(new Date(occurrenceStart.getTime() + 30 * 60 * 1000)).replace(' ', 'T')}${EVENT_TIME_ZONE_OFFSET}`
+                });
+            }
+            monthCursor.setUTCMonth(monthCursor.getUTCMonth() + 1);
+        }
+        return occurrences;
+    }
+
     event.startTime = formatTime(start);
     event.endTime = formatTime(new Date(start.getTime() + 30 * 60 * 1000));
     event.startRecur = toDatePart(row.start_time);
@@ -375,13 +418,14 @@ function adminEvent(row) {
         ...row,
         is_all_day: Boolean(row.is_all_day),
         repeat_days: row.repeat_days ? parseRepeatDays(row.repeat_days) : null,
+        repeat_dates: row.repeat_dates ? parseRepeatDates(row.repeat_dates) : null,
         trip_departure_at: row.trip_departure_at || null,
         trip_return_at: row.trip_return_at || null
     };
 }
 
 function validateStandardEvent(body) {
-    const { title, event_type, start_time, recurrence_end_date, color, repeat_type, repeat_days, tomorrow_reminder } = body;
+    const { title, event_type, start_time, recurrence_end_date, color, repeat_type, repeat_days, repeat_dates, tomorrow_reminder } = body;
     const normalizedTitle = typeof title === 'string' ? title.trim() : '';
     if (!normalizedTitle || normalizedTitle.length > 200) return { error: '标题不能为空，且不能超过 200 个字符' };
     if (!EVENT_TYPES.has(event_type) || event_type === 'trip') return { error: '请使用专用出差接口创建出差' };
@@ -393,10 +437,13 @@ function validateStandardEvent(body) {
     if (color !== undefined && !COLOR_PATTERN.test(color)) return { error: '颜色格式必须为 #RRGGBB' };
 
     if (event_type === 'recurring') {
-        if (!REPEAT_TYPES.has(repeat_type)) return { error: '周期事件必须设置每天、每周或中国大陆工作日重复' };
+        if (!REPEAT_TYPES.has(repeat_type)) return { error: '周期事件的重复频率无效' };
         if (!isValidDate(recurrence_end_date) || recurrence_end_date < toDatePart(start_time)) return { error: '重复结束日期必须不早于开始日期' };
         if (repeat_type === 'weekly' && (!Array.isArray(repeat_days) || repeat_days.length === 0 || repeat_days.some((day) => !Number.isInteger(day) || day < 0 || day > 6))) {
             return { error: '每周重复必须设置至少一个有效的星期' };
+        }
+        if (repeat_type === 'monthly' && (!Array.isArray(repeat_dates) || repeat_dates.length === 0 || repeat_dates.some((date) => !Number.isInteger(date) || date < 1 || date > 31))) {
+            return { error: '每月重复必须设置至少一个有效日期（1 至 31）' };
         }
     }
     return {
@@ -456,15 +503,26 @@ app.get('/api/admin/events', async (req, res) => {
     }
 });
 
+app.get('/api/admin/archived-events', requireAdminAuth, async (req, res) => {
+    try {
+        await archiveExpiredEvents();
+        const rows = await all('SELECT * FROM events WHERE archived = 1 ORDER BY archived_at DESC, id DESC');
+        res.json(rows.map(adminEvent));
+    } catch (err) {
+        res.status(500).json({ error: '读取归档事件失败' });
+    }
+});
+
 app.post('/api/events', requireAdminAuth, async (req, res) => {
     const validated = validateStandardEvent(req.body);
     if (validated.error) return res.status(400).json({ error: validated.error });
-    const { title, event_type, start_time, is_all_day, color, repeat_type, repeat_days } = req.body;
+    const { title, event_type, start_time, is_all_day, color, repeat_type, repeat_days, repeat_dates } = req.body;
     const finalRepeatType = event_type === 'recurring' ? repeat_type : 'none';
     const finalRepeatDays = event_type === 'recurring' && repeat_type === 'weekly' ? JSON.stringify([...new Set(repeat_days)]) : null;
+    const finalRepeatDates = event_type === 'recurring' && repeat_type === 'monthly' ? JSON.stringify([...new Set(repeat_dates)]) : null;
     try {
-        const result = await run(`INSERT INTO events (title, event_type, start_time, end_time, is_all_day, color, repeat_type, repeat_days, recurrence_end_date, tomorrow_reminder)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [validated.value.normalizedTitle, event_type, start_time, validated.value.finalEndTime, is_all_day ? 1 : 0, color || '#3b82f6', finalRepeatType, finalRepeatDays, validated.value.recurrenceEndDate, validated.value.tomorrowReminder ? 1 : 0]);
+        const result = await run(`INSERT INTO events (title, event_type, start_time, end_time, is_all_day, color, repeat_type, repeat_days, repeat_dates, recurrence_end_date, tomorrow_reminder)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [validated.value.normalizedTitle, event_type, start_time, validated.value.finalEndTime, is_all_day ? 1 : 0, color || '#3b82f6', finalRepeatType, finalRepeatDays, finalRepeatDates, validated.value.recurrenceEndDate, validated.value.tomorrowReminder ? 1 : 0]);
         res.status(201).json({ message: '事件添加成功', id: result.id });
         requestEinkRender('日程新增');
     } catch (err) {
@@ -480,12 +538,13 @@ app.put('/api/events/:id', requireAdminAuth, async (req, res) => {
 
     const validated = validateStandardEvent(req.body);
     if (validated.error) return res.status(400).json({ error: validated.error });
-    const { title, event_type, start_time, is_all_day, color, repeat_type, repeat_days } = req.body;
+    const { title, event_type, start_time, is_all_day, color, repeat_type, repeat_days, repeat_dates } = req.body;
     const finalRepeatType = event_type === 'recurring' ? repeat_type : 'none';
     const finalRepeatDays = event_type === 'recurring' && repeat_type === 'weekly' ? JSON.stringify([...new Set(repeat_days)]) : null;
+    const finalRepeatDates = event_type === 'recurring' && repeat_type === 'monthly' ? JSON.stringify([...new Set(repeat_dates)]) : null;
 
     try {
-        await run(`UPDATE events SET title = ?, event_type = ?, start_time = ?, end_time = ?, is_all_day = ?, color = ?, repeat_type = ?, repeat_days = ?, recurrence_end_date = ?, tomorrow_reminder = ? WHERE id = ?`, [
+        await run(`UPDATE events SET title = ?, event_type = ?, start_time = ?, end_time = ?, is_all_day = ?, color = ?, repeat_type = ?, repeat_days = ?, repeat_dates = ?, recurrence_end_date = ?, tomorrow_reminder = ? WHERE id = ?`, [
             validated.value.normalizedTitle,
             event_type,
             start_time,
@@ -494,6 +553,7 @@ app.put('/api/events/:id', requireAdminAuth, async (req, res) => {
             color || '#3b82f6',
             finalRepeatType,
             finalRepeatDays,
+            finalRepeatDates,
             validated.value.recurrenceEndDate,
             validated.value.tomorrowReminder ? 1 : 0,
             id
@@ -510,7 +570,8 @@ app.post('/api/trips', requireAdminAuth, async (req, res) => {
     if (validated.error) return res.status(400).json({ error: validated.error });
     const { person, normalizedLocation, departureAt, returnAt, color, tomorrowReminder } = validated.value;
     const tripId = crypto.randomUUID();
-    const cleanupAt = parseEventDateTime(returnAt).getTime() + 60 * 60 * 1000;
+    const tripEndAt = toDateTime(new Date(parseEventDateTime(returnAt).getTime() + 60 * 60 * 1000));
+    const cleanupAt = parseEventDateTime(tripEndAt).getTime();
     const title = `${TRIP_PEOPLE[person].label}出差${normalizedLocation}`;
 
     try {
@@ -518,7 +579,7 @@ app.post('/api/trips', requireAdminAuth, async (req, res) => {
             title, event_type, start_time, end_time, is_all_day, color, repeat_type, repeat_days,
             trip_id, person, trip_departure_at, trip_return_at, cleanup_at, tomorrow_reminder
         ) VALUES (?, 'trip', ?, ?, 0, ?, 'none', NULL, ?, ?, ?, ?, ?, ?)`, [
-            title, departureAt, returnAt, color, tripId, person,
+            title, departureAt, tripEndAt, color, tripId, person,
             departureAt, returnAt, cleanupAt, 1
         ]);
         res.status(201).json({ message: '出差添加成功', trip_id: tripId, id: result.id });
@@ -540,7 +601,8 @@ app.put('/api/trips/:id', requireAdminAuth, async (req, res) => {
     if (validated.error) return res.status(400).json({ error: validated.error });
     const { person, normalizedLocation, departureAt, returnAt, color, tomorrowReminder } = validated.value;
     const tripId = current.trip_id || crypto.randomUUID();
-    const cleanupAt = parseEventDateTime(returnAt).getTime() + 60 * 60 * 1000;
+    const tripEndAt = toDateTime(new Date(parseEventDateTime(returnAt).getTime() + 60 * 60 * 1000));
+    const cleanupAt = parseEventDateTime(tripEndAt).getTime();
     const title = `${TRIP_PEOPLE[person].label}出差${normalizedLocation}`;
 
     try {
@@ -558,7 +620,7 @@ app.put('/api/trips/:id', requireAdminAuth, async (req, res) => {
             WHERE id = ?`, [
             title,
             departureAt,
-            returnAt,
+            tripEndAt,
             color,
             tripId,
             person,
@@ -664,6 +726,67 @@ start().catch((err) => {
     process.exit(1);
 });
 
-setInterval(() => archiveExpiredEvents().catch((err) => console.error('自动归档已结束事件失败:', err.message)), 60 * 1000).unref();
+let lastStartRefreshMinute = '';
+setInterval(async () => {
+    const now = new Date();
+    const current = toDateTime(now);
+    const minute = current.slice(0, 16);
+    if (minute === lastStartRefreshMinute) return;
+    try {
+        const rows = await all(`SELECT event_type, start_time, end_time, repeat_type, repeat_days, repeat_dates, recurrence_end_date,
+            trip_departure_at, trip_return_at, archived, archived_at
+            FROM events WHERE archived = 0 OR archived_at >= ?`, [`${minute}:00`]);
+        const activeRows = rows.filter((row) => row.archived === 0);
+        const weekday = now.getDay();
+        let started = activeRows.some((row) => {
+            if (row.start_time.slice(0, 16) === minute) return true;
+            if (row.event_type !== 'recurring' || row.start_time.slice(11, 16) !== current.slice(11, 16)) return false;
+            if (current.slice(0, 10) < row.start_time.slice(0, 10) || (row.recurrence_end_date && current.slice(0, 10) > row.recurrence_end_date)) return false;
+            if (row.repeat_type === 'daily') return true;
+            if (row.repeat_type === 'weekly') return (parseRepeatDays(row.repeat_days) || []).includes(weekday);
+            if (row.repeat_type === 'monthly') return (parseRepeatDates(row.repeat_dates) || []).includes(Number(current.slice(8, 10)));
+            return false;
+        });
+        if (!started && activeRows.some((row) => row.event_type === 'recurring' && row.repeat_type === 'working_days' && row.start_time.slice(11, 16) === current.slice(11, 16) && current.slice(0, 10) >= row.start_time.slice(0, 10) && (!row.recurrence_end_date || current.slice(0, 10) <= row.recurrence_end_date))) {
+            const dates = await chinaWorkingDayDates(current.slice(0, 10), current.slice(0, 10));
+            started = dates.length > 0;
+        }
+        if (started) requestEinkRender('事件开始');
+
+        let ended = rows.some((row) => {
+            if (row.archived !== 0 && (!row.archived_at || row.archived_at.slice(0, 16) !== minute)) return false;
+            if (row.event_type === 'single') return row.start_time.slice(0, 10) < current.slice(0, 10);
+            if (row.event_type !== 'trip') return false;
+            return [row.trip_departure_at, row.trip_return_at].some((reminderStart) => reminderStart && toDateTime(new Date(parseEventDateTime(reminderStart).getTime() + 30 * 60 * 1000)).slice(0, 16) === minute);
+        });
+        const recurring = activeRows.filter((row) => row.event_type === 'recurring');
+        ended ||= recurring.some((row) => {
+            const date = current.slice(0, 10);
+            if (date < row.start_time.slice(0, 10) || (row.recurrence_end_date && date > row.recurrence_end_date)) return false;
+            const end = toDateTime(new Date(parseEventDateTime(`${date} ${row.start_time.slice(11, 19)}`).getTime() + 30 * 60 * 1000));
+            if (end.slice(0, 16) !== minute) return false;
+            if (row.repeat_type === 'daily') return true;
+            if (row.repeat_type === 'weekly') return (parseRepeatDays(row.repeat_days) || []).includes(weekday);
+            if (row.repeat_type === 'monthly') return (parseRepeatDates(row.repeat_dates) || []).includes(Number(date.slice(8, 10)));
+            return false;
+        });
+        const workingDayReminderEnded = recurring.some((row) => {
+            if (row.repeat_type !== 'working_days' || row.recurrence_end_date && current.slice(0, 10) > row.recurrence_end_date) return false;
+            const date = current.slice(0, 10);
+            if (date < row.start_time.slice(0, 10)) return false;
+            const end = toDateTime(new Date(parseEventDateTime(`${date} ${row.start_time.slice(11, 19)}`).getTime() + 30 * 60 * 1000));
+            return end.slice(0, 16) === minute;
+        });
+        if (!ended && workingDayReminderEnded) {
+            const dates = await chinaWorkingDayDates(current.slice(0, 10), current.slice(0, 10));
+            ended = dates.length > 0;
+        }
+        if (ended) requestEinkRender('看板提醒结束');
+        lastStartRefreshMinute = minute;
+    } catch (err) {
+        console.error('检查事件开始失败:', err.message);
+    }
+}, 1000).unref();
+setInterval(() => archiveExpiredEvents().catch((err) => console.error('自动归档已结束事件失败:', err.message)), 1000).unref();
 // 天气、时钟和跨天日期需要刷新；数据写入时会额外立即刷新。
 setInterval(() => requestEinkRender('定时刷新'), 15 * 60 * 1000).unref();

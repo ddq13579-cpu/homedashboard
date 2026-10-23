@@ -1,7 +1,7 @@
 <template>
   <main class="admin-page">
-    <h1>管理后台</h1>
-    <el-alert title="此后台已启用密码保护。未登录时无法新增、修改或删除活动，请先输入用户名和密码登录后再操作。" type="info" :closable="false" class="login-hint" />
+    <h1>家庭看板管理后台</h1>
+    <el-alert v-if="editingArchivedEvent" title="正在修改归档事件；保存后仍保持归档状态。" type="info" :closable="false" class="trip-note" />
     <el-form :model="form" label-width="84px" @submit.prevent="submitEvent(false)">
       <el-form-item label="类型">
         <el-select v-model="form.event_type">
@@ -11,11 +11,10 @@
         </el-select>
       </el-form-item>
       <el-form-item label="事件标题" v-if="form.event_type !== 'trip'">
-        <el-input v-model="form.title" placeholder="如：孩子兴趣班" />
+        <el-input v-model="form.title" placeholder="如：孩子疫苗或者兴趣班" />
       </el-form-item>
 
       <template v-if="form.event_type === 'trip'">
-        <el-alert title="出差保留一条记录，用于判断该时间段内的人不在家，并默认显示在明日提醒；返程结束一小时后会自动清理。" type="info" :closable="false" class="trip-note" />
         <el-form-item label="出差人员">
           <el-radio-group v-model="form.person">
             <el-radio value="father">爸爸</el-radio>
@@ -40,13 +39,20 @@
       <template v-else>
         <template v-if="form.event_type === 'recurring'">
           <el-form-item label="重复频率">
-            <el-select v-model="form.repeat_type"><el-option label="每周重复" value="weekly" /><el-option label="中国大陆工作日" value="working_days" /></el-select>
+            <el-select v-model="form.repeat_type"><el-option label="每周重复" value="weekly" /><el-option label="每月重复" value="monthly" /><el-option label="中国大陆工作日" value="working_days" /></el-select>
           </el-form-item>
           <el-form-item v-if="form.repeat_type === 'weekly'" label="选择星期">
             <el-checkbox-group v-model="form.repeat_days">
               <el-checkbox v-for="day in weekdays" :key="day.value" :value="day.value">{{ day.label }}</el-checkbox>
             </el-checkbox-group>
             <el-checkbox :model-value="form.repeat_days.length === weekdays.length" @change="toggleAllWeekdays">每天</el-checkbox>
+          </el-form-item>
+          <el-form-item v-if="form.repeat_type === 'monthly'" label="选择日期">
+            <el-checkbox-group v-model="form.repeat_dates" class="monthly-date-grid">
+              <el-checkbox v-for="date in monthDates" :key="date" :value="date">{{ date }}日</el-checkbox>
+            </el-checkbox-group>
+            <el-checkbox :model-value="form.repeat_dates.length === monthDates.length" @change="toggleAllMonthDates">每月每天</el-checkbox>
+            <div class="repeat-hint">当月没有所选日期时，该月跳过这次提醒。</div>
           </el-form-item>
         </template>
         <el-form-item label="开始时间">
@@ -94,6 +100,31 @@
       </div>
     </div>
     <div v-else class="empty-list">暂无活动</div>
+
+    <el-divider>归档事件</el-divider>
+    <el-button :loading="loadingArchived" @click="toggleArchivedEvents">
+      {{ archivedListOpen ? '收起归档事件' : '查看归档事件' }}
+    </el-button>
+    <div v-if="archivedListOpen" class="event-list archived-list">
+      <div v-for="row in archivedEventList" :key="row.id" class="event-card archived-card">
+        <div class="event-head">
+          <div class="event-name">{{ row.event_type === 'trip' ? tripSummary(row) : (row.title || '未命名活动') }}</div>
+          <div class="event-actions">
+            <el-button type="primary" size="small" @click="editEvent(row)">修改</el-button>
+            <el-button type="danger" size="small" :loading="deletingArchivedId === row.id" @click="deleteArchivedEvent(row)">永久删除</el-button>
+          </div>
+        </div>
+        <div class="event-date-row">
+          <span class="event-date-label">归档时间：</span>
+          <span>{{ formatDateTime(row.archived_at) || '未知' }}</span>
+        </div>
+        <div class="event-date-row">
+          <span class="event-date-label">事件时间：</span>
+          <span>{{ row.event_type === 'trip' ? `${formatDateTime(row.trip_departure_at || row.start_time)} ～ ${formatDateTime(row.trip_return_at || row.end_time)}` : `${formatDateTime(row.start_time)} ～ ${row.event_type === 'recurring' ? row.recurrence_end_date : formatDateTime(row.end_time)}` }}</span>
+        </div>
+      </div>
+      <div v-if="!archivedEventList.length" class="empty-list">暂无归档事件</div>
+    </div>
   </main>
 </template>
 
@@ -103,6 +134,7 @@ import axios from 'axios';
 import { ElMessage, ElMessageBox } from 'element-plus';
 
 const weekdays = [{ value: 1, label: '周一' }, { value: 2, label: '周二' }, { value: 3, label: '周三' }, { value: 4, label: '周四' }, { value: 5, label: '周五' }, { value: 6, label: '周六' }, { value: 0, label: '周日' }];
+const monthDates = Array.from({ length: 31 }, (_, index) => index + 1);
 axios.interceptors.response.use(
   (response) => response,
   (error) => {
@@ -121,6 +153,7 @@ const createBlankForm = () => ({
   is_all_day: false,
   repeat_type: 'weekly',
   repeat_days: [],
+  repeat_dates: [],
   person: 'father',
   location: '',
   departure_date: '',
@@ -130,8 +163,13 @@ const createBlankForm = () => ({
 });
 const form = ref(createBlankForm());
 const eventList = ref([]);
+const archivedEventList = ref([]);
+const archivedListOpen = ref(false);
+const loadingArchived = ref(false);
+const deletingArchivedId = ref(null);
 const saving = ref(false);
 const editingEventId = ref(null);
+const editingArchivedEvent = ref(false);
 let viewportMeta;
 let viewportContent;
 let viewportResetTimer;
@@ -140,11 +178,22 @@ const fetchEvents = async () => {
   try { eventList.value = (await axios.get('/api/admin/events')).data; }
   catch { ElMessage.error('获取列表失败'); }
 };
+const fetchArchivedEvents = async () => {
+  loadingArchived.value = true;
+  try { archivedEventList.value = (await axios.get('/api/admin/archived-events')).data; }
+  catch { ElMessage.error('获取归档列表失败'); }
+  finally { loadingArchived.value = false; }
+};
+const toggleArchivedEvents = async () => {
+  archivedListOpen.value = !archivedListOpen.value;
+  if (archivedListOpen.value) await fetchArchivedEvents();
+};
 const toDateTime = (date, time) => `${date} ${time}:00`;
 
 const resetForm = () => {
   form.value = createBlankForm();
   editingEventId.value = null;
+  editingArchivedEvent.value = false;
 };
 
 const getDateValue = (value) => value ? String(value).slice(0, 10) : '';
@@ -152,6 +201,7 @@ const getTimeValue = (value) => value ? String(value).slice(11, 16) : '';
 
 const editEvent = (row) => {
   editingEventId.value = row.id;
+  editingArchivedEvent.value = Boolean(row.archived);
   if (row.event_type === 'trip') {
     form.value = {
       ...createBlankForm(),
@@ -175,7 +225,8 @@ const editEvent = (row) => {
     recurrence_end_date: row.recurrence_end_date || '',
     is_all_day: Boolean(row.is_all_day),
     repeat_type: row.repeat_type || 'weekly',
-    repeat_days: Array.isArray(row.repeat_days) ? row.repeat_days : []
+    repeat_days: Array.isArray(row.repeat_days) ? row.repeat_days : [],
+    repeat_dates: Array.isArray(row.repeat_dates) ? row.repeat_dates : []
   };
   form.value = base;
 };
@@ -208,6 +259,9 @@ const tripSummary = (row) => {
 const toggleAllWeekdays = (checked) => {
   form.value.repeat_days = checked ? weekdays.map((day) => day.value) : [];
 };
+const toggleAllMonthDates = (checked) => {
+  form.value.repeat_dates = checked ? [...monthDates] : [];
+};
 
 const submitEvent = async (tomorrowReminder) => {
   saving.value = true;
@@ -235,12 +289,14 @@ const submitEvent = async (tomorrowReminder) => {
           payload.recurrence_end_date = form.value.recurrence_end_date;
           payload.repeat_type = form.value.repeat_type;
           payload.repeat_days = form.value.repeat_days;
+          payload.repeat_dates = form.value.repeat_dates;
         }
         await axios.put(`/api/events/${editingEventId.value}`, payload);
       }
       ElMessage.success('修改成功');
       resetForm();
       await fetchEvents();
+      if (archivedListOpen.value) await fetchArchivedEvents();
       return;
     }
 
@@ -265,6 +321,7 @@ const submitEvent = async (tomorrowReminder) => {
         payload.recurrence_end_date = form.value.recurrence_end_date;
         payload.repeat_type = form.value.repeat_type;
         payload.repeat_days = form.value.repeat_days;
+        payload.repeat_dates = form.value.repeat_dates;
       }
       await axios.post('/api/events', payload);
     }
@@ -292,6 +349,22 @@ const deleteEvent = async (id) => {
     ElMessage.success('删除成功');
     await fetchEvents();
   } catch (error) { if (error !== 'cancel' && error !== 'close') ElMessage.error('删除失败'); }
+};
+const deleteArchivedEvent = async (row) => {
+  const trip = row.event_type === 'trip';
+  try {
+    await ElMessageBox.confirm(
+      trip ? '这将永久删除整趟出差记录，且无法恢复。确认继续？' : '这将永久删除该归档事件，且无法恢复。确认继续？',
+      '永久删除归档事件',
+      { type: 'warning', confirmButtonText: '永久删除', cancelButtonText: '取消' }
+    );
+    deletingArchivedId.value = row.id;
+    await axios.delete(`/api/events/${row.id}`);
+    ElMessage.success(trip ? '出差记录已永久删除' : '归档事件已永久删除');
+    await fetchArchivedEvents();
+  } catch (error) {
+    if (error !== 'cancel' && error !== 'close') ElMessage.error('删除归档事件失败');
+  } finally { deletingArchivedId.value = null; }
 };
 // Ensure date inputs are readonly to avoid mobile soft keyboard
 const setDateInputsReadonly = () => {
@@ -346,6 +419,8 @@ h1 { text-align: center; margin-bottom: 12px; font-size: 22px; }
 .compact-picker { flex: 1 1 126px; min-width: 110px; }
 .time-input { width: 102px; }
 .date-divider { margin: 0 2px; color: var(--el-text-color-secondary); }
+.monthly-date-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); width: 100%; }
+.repeat-hint { color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.5; }
 @media (max-width: 600px) {
   .admin-page { padding: 8px 6px 16px; }
   .picker-stack { flex-direction: column; align-items: stretch; }

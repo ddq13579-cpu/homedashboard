@@ -114,6 +114,14 @@ def events_for_day(events, target):
     for event in events:
         if event.get("eventType") == "trip":
             continue
+        if event.get("eventType") == "single":
+            try:
+                if parse_datetime(event["start"]).date() != target.date():
+                    continue
+            except (KeyError, ValueError):
+                continue
+            output.append(event)
+            continue
         days = event.get("daysOfWeek")
         if days is not None:
             if target.weekday() == 6:
@@ -409,7 +417,7 @@ def draw_tomorrow_section(draw, events):
     dashed_line(draw, x, 146, right, 146)
     events = events[:4]
     if not events:
-        text(draw, ((x + right) // 2, 263), "明天没有安排", 18, anchor="mm")
+        text(draw, ((x + right) // 2, 263), "明天安排", 18, anchor="mm")
         return
     row_top, row_height = 154, 65
     for index, event in enumerate(events):
@@ -468,7 +476,7 @@ def render(api_base, output):
     )
     image = draw_today_section(draw, today_events, now, events)
     draw = ImageDraw.Draw(image)
-    tomorrow_start = now + timedelta(days=1)
+    tomorrow_start = datetime.combine((now + timedelta(days=1)).date(), datetime.min.time(), tzinfo=BEIJING_TZ)
     tomorrow_events = [
         *trip_reminder_events_for_day(events, tomorrow_start),
         *[
