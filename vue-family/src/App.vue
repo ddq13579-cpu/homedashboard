@@ -46,6 +46,7 @@
               <el-checkbox v-for="day in weekdays" :key="day.value" :value="day.value">{{ day.label }}</el-checkbox>
             </el-checkbox-group>
             <el-checkbox :model-value="form.repeat_days.length === weekdays.length" @change="toggleAllWeekdays">每天</el-checkbox>
+            <el-checkbox v-model="form.exclude_public_holidays">排除法定节假日</el-checkbox>
           </el-form-item>
           <el-form-item v-if="form.repeat_type === 'monthly'" label="选择日期">
             <el-checkbox-group v-model="form.repeat_dates" class="monthly-date-grid">
@@ -153,6 +154,7 @@ const createBlankForm = () => ({
   is_all_day: false,
   repeat_type: 'weekly',
   repeat_days: [],
+  exclude_public_holidays: false,
   repeat_dates: [],
   person: 'father',
   location: '',
@@ -226,6 +228,7 @@ const editEvent = (row) => {
     is_all_day: Boolean(row.is_all_day),
     repeat_type: row.repeat_type || 'weekly',
     repeat_days: Array.isArray(row.repeat_days) ? row.repeat_days : [],
+    exclude_public_holidays: Boolean(row.exclude_public_holidays),
     repeat_dates: Array.isArray(row.repeat_dates) ? row.repeat_dates : []
   };
   form.value = base;
@@ -289,6 +292,7 @@ const submitEvent = async (tomorrowReminder) => {
           payload.recurrence_end_date = form.value.recurrence_end_date;
           payload.repeat_type = form.value.repeat_type;
           payload.repeat_days = form.value.repeat_days;
+          payload.exclude_public_holidays = form.value.exclude_public_holidays;
           payload.repeat_dates = form.value.repeat_dates;
         }
         await axios.put(`/api/events/${editingEventId.value}`, payload);
@@ -321,6 +325,7 @@ const submitEvent = async (tomorrowReminder) => {
         payload.recurrence_end_date = form.value.recurrence_end_date;
         payload.repeat_type = form.value.repeat_type;
         payload.repeat_days = form.value.repeat_days;
+        payload.exclude_public_holidays = form.value.exclude_public_holidays;
         payload.repeat_dates = form.value.repeat_dates;
       }
       await axios.post('/api/events', payload);

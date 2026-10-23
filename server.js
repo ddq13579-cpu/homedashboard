@@ -221,6 +221,15 @@ async function chinaWorkingDayDates(startDate, endDate) {
     return dates;
 }
 
+async function chinaPublicHolidayDates(dates) {
+    const years = [...new Set(dates.map((date) => Number(date.slice(0, 4))))];
+    const calendars = await Promise.all(years.map(getChinaHolidayCalendar));
+    const holidayDates = new Set(calendars.flatMap((calendar) => calendar.days
+        .filter((day) => day.isOffDay)
+        .map((day) => day.date)));
+    return new Set(dates.filter((date) => holidayDates.has(date)));
+}
+
 function lunarDateText(date) {
     try {
         const parts = new Intl.DateTimeFormat('zh-CN-u-ca-chinese', { month: 'long', day: 'numeric' }).formatToParts(date);
@@ -305,6 +314,7 @@ async function migrate() {
         cleanup_at INTEGER,
         recurrence_end_date TEXT,
         tomorrow_reminder INTEGER NOT NULL DEFAULT 0,
+        exclude_public_holidays INTEGER NOT NULL DEFAULT 0,
         archived INTEGER NOT NULL DEFAULT 0,
         archived_at TEXT
     )`);
@@ -312,7 +322,7 @@ async function migrate() {
     const columns = await all('PRAGMA table_info(events)');
     const names = new Set(columns.map((column) => column.name));
     for (const [name, definition] of Object.entries({
-        trip_id: 'TEXT', person: 'TEXT', trip_departure_at: 'TEXT', trip_return_at: 'TEXT', cleanup_at: 'INTEGER', recurrence_end_date: 'TEXT', repeat_dates: 'TEXT', tomorrow_reminder: 'INTEGER NOT NULL DEFAULT 0', archived: 'INTEGER NOT NULL DEFAULT 0', archived_at: 'TEXT'
+        trip_id: 'TEXT', person: 'TEXT', trip_departure_at: 'TEXT', trip_return_at: 'TEXT', cleanup_at: 'INTEGER', recurrence_end_date: 'TEXT', repeat_dates: 'TEXT', tomorrow_reminder: 'INTEGER NOT NULL DEFAULT 0', exclude_public_holidays: 'INTEGER NOT NULL DEFAULT 0', archived: 'INTEGER NOT NULL DEFAULT 0', archived_at: 'TEXT'
     })) {
         if (!names.has(name)) await run(`ALTER TABLE events ADD COLUMN ${name} ${definition}`);
     }
@@ -366,6 +376,17 @@ async function calendarEvent(row) {
     const start = parseEventDateTime(row.start_time);
     const formatTime = (date) => toDateTime(date).slice(11);
     const recurrenceEndDate = row.recurrence_end_date || toDatePart(row.end_time);
+    if (row.repeat_type === 'weekly' && row.exclude_public_holidays === 1) {
+        const dates = [];
+        for (let date = toDatePart(row.start_time); date <= recurrenceEndDate; date = nextDate(`${date} 00:00:00`).slice(0, 10)) dates.push(date);
+        const holidays = await chinaPublicHolidayDates(dates);
+        return dates.filter((date) => !holidays.has(date) && (parseRepeatDays(row.repeat_days) || []).includes(parseEventDateTime(`${date} 00:00:00`).getDay())).map((date) => ({
+            ...event,
+            id: `${row.id}-${date}`,
+            start: `${date}T${formatTime(start)}${EVENT_TIME_ZONE_OFFSET}`,
+            end: `${toDateTime(new Date(parseEventDateTime(`${date} ${formatTime(start)}`).getTime() + 30 * 60 * 1000)).replace(' ', 'T')}${EVENT_TIME_ZONE_OFFSET}`
+        }));
+    }
     if (row.repeat_type === 'working_days') {
         const startTime = formatTime(start);
         const dates = await chinaWorkingDayDates(toDatePart(row.start_time), recurrenceEndDate);
@@ -419,17 +440,19 @@ function adminEvent(row) {
         is_all_day: Boolean(row.is_all_day),
         repeat_days: row.repeat_days ? parseRepeatDays(row.repeat_days) : null,
         repeat_dates: row.repeat_dates ? parseRepeatDates(row.repeat_dates) : null,
+        exclude_public_holidays: row.exclude_public_holidays === 1,
         trip_departure_at: row.trip_departure_at || null,
         trip_return_at: row.trip_return_at || null
     };
 }
 
 function validateStandardEvent(body) {
-    const { title, event_type, start_time, recurrence_end_date, color, repeat_type, repeat_days, repeat_dates, tomorrow_reminder } = body;
+    const { title, event_type, start_time, recurrence_end_date, color, repeat_type, repeat_days, repeat_dates, tomorrow_reminder, exclude_public_holidays } = body;
     const normalizedTitle = typeof title === 'string' ? title.trim() : '';
     if (!normalizedTitle || normalizedTitle.length > 200) return { error: '标题不能为空，且不能超过 200 个字符' };
     if (!EVENT_TYPES.has(event_type) || event_type === 'trip') return { error: '请使用专用出差接口创建出差' };
     if (tomorrow_reminder !== undefined && typeof tomorrow_reminder !== 'boolean') return { error: '明日提醒标识无效' };
+    if (exclude_public_holidays !== undefined && typeof exclude_public_holidays !== 'boolean') return { error: '排除法定节假日选项无效' };
     if (!isValidDateTime(start_time)) return { error: '开始时间格式必须为 YYYY-MM-DD HH:mm:ss' };
     const finalEndTime = toDateTime(new Date(parseEventDateTime(start_time).getTime() + 30 * 60 * 1000));
     if (!isValidDateTime(finalEndTime)) return { error: '结束时间格式必须为 YYYY-MM-DD HH:mm:ss' };
@@ -516,13 +539,13 @@ app.get('/api/admin/archived-events', requireAdminAuth, async (req, res) => {
 app.post('/api/events', requireAdminAuth, async (req, res) => {
     const validated = validateStandardEvent(req.body);
     if (validated.error) return res.status(400).json({ error: validated.error });
-    const { title, event_type, start_time, is_all_day, color, repeat_type, repeat_days, repeat_dates } = req.body;
+    const { title, event_type, start_time, is_all_day, color, repeat_type, repeat_days, repeat_dates, exclude_public_holidays } = req.body;
     const finalRepeatType = event_type === 'recurring' ? repeat_type : 'none';
     const finalRepeatDays = event_type === 'recurring' && repeat_type === 'weekly' ? JSON.stringify([...new Set(repeat_days)]) : null;
     const finalRepeatDates = event_type === 'recurring' && repeat_type === 'monthly' ? JSON.stringify([...new Set(repeat_dates)]) : null;
     try {
-        const result = await run(`INSERT INTO events (title, event_type, start_time, end_time, is_all_day, color, repeat_type, repeat_days, repeat_dates, recurrence_end_date, tomorrow_reminder)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [validated.value.normalizedTitle, event_type, start_time, validated.value.finalEndTime, is_all_day ? 1 : 0, color || '#3b82f6', finalRepeatType, finalRepeatDays, finalRepeatDates, validated.value.recurrenceEndDate, validated.value.tomorrowReminder ? 1 : 0]);
+        const result = await run(`INSERT INTO events (title, event_type, start_time, end_time, is_all_day, color, repeat_type, repeat_days, repeat_dates, recurrence_end_date, tomorrow_reminder, exclude_public_holidays)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [validated.value.normalizedTitle, event_type, start_time, validated.value.finalEndTime, is_all_day ? 1 : 0, color || '#3b82f6', finalRepeatType, finalRepeatDays, finalRepeatDates, validated.value.recurrenceEndDate, validated.value.tomorrowReminder ? 1 : 0, event_type === 'recurring' && repeat_type === 'weekly' && exclude_public_holidays ? 1 : 0]);
         res.status(201).json({ message: '事件添加成功', id: result.id });
         requestEinkRender('日程新增');
     } catch (err) {
@@ -538,13 +561,13 @@ app.put('/api/events/:id', requireAdminAuth, async (req, res) => {
 
     const validated = validateStandardEvent(req.body);
     if (validated.error) return res.status(400).json({ error: validated.error });
-    const { title, event_type, start_time, is_all_day, color, repeat_type, repeat_days, repeat_dates } = req.body;
+    const { title, event_type, start_time, is_all_day, color, repeat_type, repeat_days, repeat_dates, exclude_public_holidays } = req.body;
     const finalRepeatType = event_type === 'recurring' ? repeat_type : 'none';
     const finalRepeatDays = event_type === 'recurring' && repeat_type === 'weekly' ? JSON.stringify([...new Set(repeat_days)]) : null;
     const finalRepeatDates = event_type === 'recurring' && repeat_type === 'monthly' ? JSON.stringify([...new Set(repeat_dates)]) : null;
 
     try {
-        await run(`UPDATE events SET title = ?, event_type = ?, start_time = ?, end_time = ?, is_all_day = ?, color = ?, repeat_type = ?, repeat_days = ?, repeat_dates = ?, recurrence_end_date = ?, tomorrow_reminder = ? WHERE id = ?`, [
+        await run(`UPDATE events SET title = ?, event_type = ?, start_time = ?, end_time = ?, is_all_day = ?, color = ?, repeat_type = ?, repeat_days = ?, repeat_dates = ?, recurrence_end_date = ?, tomorrow_reminder = ?, exclude_public_holidays = ? WHERE id = ?`, [
             validated.value.normalizedTitle,
             event_type,
             start_time,
@@ -556,6 +579,7 @@ app.put('/api/events/:id', requireAdminAuth, async (req, res) => {
             finalRepeatDates,
             validated.value.recurrenceEndDate,
             validated.value.tomorrowReminder ? 1 : 0,
+            event_type === 'recurring' && repeat_type === 'weekly' && exclude_public_holidays ? 1 : 0,
             id
         ]);
         res.json({ message: '事件更新成功' });
@@ -733,17 +757,19 @@ setInterval(async () => {
     const minute = current.slice(0, 16);
     if (minute === lastStartRefreshMinute) return;
     try {
-        const rows = await all(`SELECT event_type, start_time, end_time, repeat_type, repeat_days, repeat_dates, recurrence_end_date,
+        const rows = await all(`SELECT event_type, start_time, end_time, repeat_type, repeat_days, repeat_dates, recurrence_end_date, exclude_public_holidays,
             trip_departure_at, trip_return_at, archived, archived_at
             FROM events WHERE archived = 0 OR archived_at >= ?`, [`${minute}:00`]);
         const activeRows = rows.filter((row) => row.archived === 0);
         const weekday = now.getDay();
+        const weeklyHolidayRows = activeRows.filter((row) => row.event_type === 'recurring' && row.repeat_type === 'weekly' && row.exclude_public_holidays === 1 && current.slice(0, 10) >= row.start_time.slice(0, 10) && (!row.recurrence_end_date || current.slice(0, 10) <= row.recurrence_end_date) && (parseRepeatDays(row.repeat_days) || []).includes(weekday));
+        const isExcludedHoliday = weeklyHolidayRows.length > 0 && (await chinaPublicHolidayDates([current.slice(0, 10)])).has(current.slice(0, 10));
         let started = activeRows.some((row) => {
-            if (row.start_time.slice(0, 16) === minute) return true;
+            if (row.start_time.slice(0, 16) === minute && row.event_type !== 'recurring') return true;
             if (row.event_type !== 'recurring' || row.start_time.slice(11, 16) !== current.slice(11, 16)) return false;
             if (current.slice(0, 10) < row.start_time.slice(0, 10) || (row.recurrence_end_date && current.slice(0, 10) > row.recurrence_end_date)) return false;
             if (row.repeat_type === 'daily') return true;
-            if (row.repeat_type === 'weekly') return (parseRepeatDays(row.repeat_days) || []).includes(weekday);
+            if (row.repeat_type === 'weekly') return !(row.exclude_public_holidays === 1 && isExcludedHoliday) && (parseRepeatDays(row.repeat_days) || []).includes(weekday);
             if (row.repeat_type === 'monthly') return (parseRepeatDates(row.repeat_dates) || []).includes(Number(current.slice(8, 10)));
             return false;
         });
@@ -766,7 +792,7 @@ setInterval(async () => {
             const end = toDateTime(new Date(parseEventDateTime(`${date} ${row.start_time.slice(11, 19)}`).getTime() + 30 * 60 * 1000));
             if (end.slice(0, 16) !== minute) return false;
             if (row.repeat_type === 'daily') return true;
-            if (row.repeat_type === 'weekly') return (parseRepeatDays(row.repeat_days) || []).includes(weekday);
+            if (row.repeat_type === 'weekly') return !(row.exclude_public_holidays === 1 && isExcludedHoliday) && (parseRepeatDays(row.repeat_days) || []).includes(weekday);
             if (row.repeat_type === 'monthly') return (parseRepeatDates(row.repeat_dates) || []).includes(Number(date.slice(8, 10)));
             return false;
         });
