@@ -319,18 +319,37 @@ def draw_trip_presence_icons(image, now, events):
     overlay = Image.new("RGBA", image.size, (0, 0, 0, 0))
     icon_size = 32
     status_size = 32
-    x = 320
     y = 109
-    for person, is_male in (("father", True), ("mother", False)):
+    icon_gap = 5
+    group_gap = 25
+    group_width = icon_size + icon_gap + status_size
+    group_step = group_width + group_gap
+    last_status_x = 505
+    last_group_x = last_status_x - icon_size - icon_gap
+    first_group_x = last_group_x - 3 * group_step
+    groups = (
+        ("rabbit-variant-outline.svg", "home.svg"),
+        ("snake.svg", "home.svg"),
+        ("father", True),
+        ("mother", False),
+    )
+    for index, (person, is_male) in enumerate(groups):
+        x = first_group_x + index * group_step
+        if person in {"rabbit-variant-outline.svg", "snake.svg"}:
+            icon = load_status_icon(person, icon_size)
+            overlay.paste(icon, (x, y), icon)
+            status_icon = load_status_icon("home.svg", status_size)
+            overlay.paste(status_icon, (x + icon_size + icon_gap, y), status_icon)
+            continue
+
         is_home = person_is_home(events, person, now)
         icon = load_family_icon(is_male, is_home, icon_size)
         overlay.paste(icon, (x, y), icon)
         status_filename = "home.svg" if is_home else "airplane.svg"
         status_icon = load_status_icon(status_filename, status_size)
-        status_x = x + icon_size + 5
+        status_x = x + icon_size + icon_gap
         status_y = y
         overlay.paste(status_icon, (status_x, status_y), status_icon)
-        x += 34 + 12 * 5
     return Image.alpha_composite(image.convert("RGBA"), overlay).convert("L")
 
 
